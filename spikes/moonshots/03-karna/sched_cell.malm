@@ -1,5 +1,8 @@
 ;; KÄRNA Scheduler Cell v1: Capability-Gated Round-Robin (Z3-verified)
 ;; Single-Address-Space OS Ring-0 hot-swappable cell via Malm defhotswap.
+;; Z3 proves trap-freedom, inductive loop termination, struct invariants, AND
+;; functional :ensures postconditions (monotonic ticks/switches, capability
+;; gating: any selected cell holds cap-run, selected-id matches s.current).
 
 (defconst ^usize max-cells 8usize)
 
@@ -62,9 +65,17 @@
               :pad0 0u16 :policy-id 1u32}})
 
 (defn ^u32 sched-policy-id []
+  {:ensures [(= % 1u32)]}
   1u32)
 
 (defn ^void sched-init [^(&mut SchedState) s]
+  {:ensures [(= (. s :count) 0usize)
+             (= (. s :current) 0usize)
+             (= (. s :total-ticks) 0u64)
+             (= (. s :switches) 0u64)
+             (= (. s :generation) 0u32)
+             (= (. s :policy-id) 1u32)
+             (= (. s :dropped-ticks) 0u32)]}
   (loop [^usize i 0usize]
     {:invariant [(<= i max-cells)]
      :variant (- max-cells i)}
@@ -84,6 +95,13 @@
   (set! (. s :pad0) 0u32))
 
 (defn ^u8 sched-register [^(&mut SchedState) s ^u32 id ^u8 priority ^u8 core-class ^u32 caps]
+  {:ensures [(or (= % 0u8) (= % 1u8))
+             (or (= % 0u8) (= (. s :count) (+ (. (old s) :count) 1usize)))
+             (or (= % 1u8) (= (. s :count) (. (old s) :count)))
+             (or (= % 0u8)
+                 (if (not= (bit-and caps cap-run) 0u32)
+                   (= (. (aget (. s :cells) (. (old s) :count)) :state) state-ready)
+                   (= (. (aget (. s :cells) (. (old s) :count)) :state) state-blocked)))]}
   (if (or (>= (. s :count) max-cells) (or (> priority 15u8) (> core-class 1u8)))
     0u8
     (let [idx (. s :count)
@@ -94,6 +112,7 @@
       1u8)))
 
 (defn ^u8 sched-validate [^(& SchedState) s]
+  {:ensures [(or (= % 0u8) (= % 1u8))]}
   (if (or (> (. s :count) max-cells)
           (or (>= (. s :current) max-cells)
               (not= (. s :dropped-ticks) 0u32)))
@@ -127,26 +146,50 @@
         acc))))
 
 (defn- ^bool is-runnable [^CellSlot c]
+  {:ensures [(= % (and (or (= (. c :state) state-ready) (= (. c :state) state-running))
+                       (not= (bit-and (. c :caps) cap-run) 0u32)))]}
   (and (or (= (. c :state) state-ready) (= (. c :state) state-running))
        (not= (bit-and (. c :caps) cap-run) 0u32)))
 
 (defn ^SchedDecision sched-tick [^(&mut SchedState) s]
+  {:ensures [(= (. % :policy-id) 1u32)
+             (= (. s :policy-id) 1u32)
+             (or (= (. % :ok) 0u8) (= (. % :ok) 1u8))
+             (= (. s :count) (. (old s) :count))
+             (>= (. s :total-ticks) (. (old s) :total-ticks))
+             (>= (. s :switches) (. (old s) :switches))
+             (or (= (. % :ok) 0u8) (< (. s :current) (. s :count)))
+             (or (= (. % :ok) 0u8)
+                 (not= (bit-and (. (aget (. s :cells) (. s :current)) :caps) cap-run) 0u32))
+             (or (= (. % :ok) 0u8)
+                 (= (. (aget (. s :cells) (. s :current)) :state) state-running))
+             (or (= (. % :ok) 0u8)
+                 (= (. % :selected-id) (. (aget (. s :cells) (. s :current)) :id)))
+             (or (= (. % :ok) 0u8)
+                 (>= (. (old s) :total-ticks) max-u64-safe)
+                 (= (. s :total-ticks) (+ (. (old s) :total-ticks) 1u64)))]}
   (set! (. s :policy-id) 1u32)
   (let [n (. s :count)]
     (if (= n 0usize)
       (SchedDecision 0u32 0u32 0u8 0u8 0u16 1u32)
       (let [cur (if (< (. s :current) n) (. s :current) 0usize)
             prev-id (. (aget (. s :cells) cur) :id)
-            found (loop [^usize step 1usize]
-                    {:invariant [(>= step 1usize) (<= step (+ n 1usize))]
-                     :variant (- (+ n 1usize) step)}
-                    (if (<= step n)
-                      (let [raw (+ cur step)
-                            cand (if (>= raw n) (- raw n) raw)]
-                        (if (is-runnable (aget (. s :cells) cand))
-                          cand
-                          (recur (+ step 1usize))))
-                      max-cells))]
+            found (let-mut [first-idx max-cells]
+                    (loop [^usize step 1usize]
+                      {:invariant [(>= step 1usize)
+                                   (<= step (+ n 1usize))
+                                   (or (= first-idx max-cells)
+                                       (and (< first-idx n)
+                                            (not= (bit-and (. (aget (. s :cells) first-idx) :caps) cap-run) 0u32)))]
+                       :variant (- (+ n 1usize) step)}
+                      (if (<= step n)
+                        (let [raw (+ cur step)
+                              cand (if (>= raw n) (- raw n) raw)]
+                          (if (and (= first-idx max-cells) (is-runnable (aget (. s :cells) cand)))
+                            (set! first-idx cand)
+                            first-idx)
+                          (recur (+ step 1usize)))
+                        first-idx)))]
         (if (>= found n)
           (SchedDecision 0u32 prev-id 0u8 0u8 0u16 1u32)
           (do

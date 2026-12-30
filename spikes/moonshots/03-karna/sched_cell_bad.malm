@@ -1,11 +1,12 @@
-;; KÄRNA Scheduler Cell (DOUBLE-DEFECT NEGATIVE TEST)
-;; 1. Compile-time Z3 gate: `sched-buggy-tick` violates `SchedState`'s zero-dropped-ticks
-;;    invariant AND performs an unchecked out-of-bounds index into `cells`, so
-;;    `malm verify sched_cell_bad.malm` is REJECTED by Z3 with a concrete counterexample.
-;; 2. Runtime Ring-0 hot-swap gate: Even if someone bypasses `malm verify` and forces
-;;    `malm emit-module`, replacing `pad0` with `epoch-tag` yields a DIFFERENT Malm
-;;    `schema_hash` (0x6f62ed9f356fbdd3 != 0x231cc2145f6cefbd), so KÄRNA's Ring-0
-;;    hot-swap gate rejects it atomically with err_code=3 and zero state disturbance.
+;; KÄRNA Scheduler Cell (INCOMPATIBLE-ABI NEGATIVE TEST)
+;; 1. Compile-time Z3 gate: `sched-buggy-tick` violates `SchedState`'s `dropped-ticks == 0`
+;;    struct invariant (counterexample on idx=0 -> {:trap :contract}).
+;; 2. Runtime ABI gate: Renaming `pad0` -> `epoch-tag` AND changing the export list
+;;    produces a distinct Malm ABI `schema_hash` (0x6f62ed9f356fbdd3 != 0x231cc2145f6cefbd),
+;;    so Ring-0 rejects it at the ABI compatibility check (err_code=3).
+;; NOTE: `schema_hash` checks ABI shape ONLY — see `sched_cell_abi_bad.malm` for an
+;; ABI-compatible Z3-failing cell that proves `schema_hash` alone is NOT a safety gate
+;; and requires the HMAC-SHA256 Z3 verification-manifest gate (err_code=7).
 
 (defconst ^usize max-cells 8usize)
 
@@ -55,8 +56,8 @@
 
 (defn ^u32 sched-policy-id [] 99u32)
 
-;; Intentionally defective Ring-0 tick: drops a tick and reads unchecked index `idx`.
-;; Z3 MUST reject this function with a concrete counterexample!
+;; Intentionally defective function: violates SchedState invariant `(= dropped-ticks 0u32)`
+;; and indexes `cells` without bounds check. Z3 rejects it with {:trap :contract}.
 (defn ^u32 sched-buggy-tick [^(&mut SchedState) s ^usize idx]
   (set! (. s :dropped-ticks) 1u32)
   (. (aget (. s :cells) idx) :id))

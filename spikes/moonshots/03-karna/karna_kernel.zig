@@ -1,16 +1,31 @@
-//! KÄRNA — Freestanding Bare-Metal AArch64 Sovereign Lisp-Machine Kernel (Spike)
-//! Zero Linux, zero libc, zero OS. Links Z3-verified Malm scheduler cells (v1 & v2),
-//! paints directly into an Apple M1 x2r10g10b10 linear framebuffer, runs an embedded
-//! S-expression Lisp REPL over MMIO console, and executes live Ring-0 Theseus-style
-//! state-spilling hot-swaps with ABI schema-hash verification.
+//! KÄRNA — Freestanding AArch64 EL1 Kernel Bring-Up Prototype (Stage 0 KVM Spike)
+//! Zero Linux, zero libc. Links Z3-verified Malm scheduler cells (v1 & v2), paints
+//! directly into an x2r10g10b10 linear framebuffer in guest RAM, runs a minimal
+//! zero-alloc S-expression monitor over MMIO console, handles real KVM GICv3 +
+//! ARM Virtual Timer IRQs (PPI 27) during live vtable hot-swaps, and enforces:
+//!   1. CAP_HOTSWAP capability bit check (err_code=8)
+//!   2. ABI schema_hash compatibility gate (err_code=3)
+//!   3. HMAC-SHA256 Z3 verification-manifest proof certificate gate (err_code=7)
+//!   4. State-transfer spill + incoming validate/checksum + IRQ-masked atomic vtable flip
+//!
+//! Honest Scope Note:
+//! - In Stage 0, v1/v2/bad/abi_bad are statically linked into `.text` (no dynamic
+//!   code loading, W^X page flipping, or retired-page reclamation yet).
+//! - `caps` is a `u32` mask in shared RWX guest memory (hardware/compiler unforgeability
+//!   is deferred to Stage 1-2).
+//! - The monitor (`evalExpr`) is a minimal command dispatcher + integer arithmetic
+//!   evaluator, NOT a full Lisp interpreter (no symbols, bindings, lambdas, or heap).
 
 const std = @import("std");
+const HmacSha256 = std.crypto.auth.hmac.sha2.HmacSha256;
 const font = @import("font8x8.zig");
 const sched_v1 = @import("sched_cell_v1");
 const sched_v2 = @import("sched_cell_v2");
 const sched_bad = @import("sched_cell_bad");
+const sched_abi_bad = @import("sched_cell_abi_bad");
+const proof_certs = @import("proof_certs");
 
-// Comptime ABI compatibility assertions across compiler-emitted Malm modules
+// Comptime ABI checks across compiler-emitted Malm modules
 comptime {
     if (@sizeOf(sched_v1.SchedState) != @sizeOf(sched_v2.SchedState))
         @compileError("v1/v2 SchedState size mismatch");
@@ -20,11 +35,21 @@ comptime {
         @compileError("v1/v2 schema_hash must match for compatible hot-swap");
     if (sched_v1.SchedCellVTable_schema_hash == sched_bad.SchedCellVTable_schema_hash)
         @compileError("bad schema module must produce a distinct schema_hash");
+    // Experiment 2 invariant: ABI-compatible malicious cell MUST have the SAME schema_hash
+    // proving schema_hash alone cannot distinguish verified from Z3-failing code!
+    if (sched_v1.SchedCellVTable_schema_hash != sched_abi_bad.SchedCellVTable_schema_hash)
+        @compileError("sched_cell_abi_bad must share v1/v2 schema_hash");
+    if (@sizeOf(sched_v1.SchedCellVTable) != @sizeOf(sched_abi_bad.SchedCellVTable))
+        @compileError("sched_cell_abi_bad must share vtable size");
 }
 
 // ============================================================================
-// Hardware MMIO & BootInfo (m1n1-compatible linear framebuffer handoff)
+// Hardware MMIO, GICv3 Addresses & BootInfo
 // ============================================================================
+
+const GICD_BASE: usize = 0x0800_0000;
+const GICR_RD_BASE: usize = 0x080A_0000;
+const GICR_SGI_BASE: usize = 0x080B_0000;
 
 const MMIO_BASE: usize = 0x0900_0000;
 const UART_TX: *volatile u32 = @ptrFromInt(MMIO_BASE + 0x00);
@@ -34,13 +59,16 @@ const TELEMETRY: *volatile u32 = @ptrFromInt(MMIO_BASE + 0x10);
 
 const EV_BOOT_ENTER: u32 = 1;
 const EV_FIRST_PIXEL: u32 = 2;
-const EV_REPL_READY: u32 = 3;
+const EV_MONITOR_READY: u32 = 3;
 const EV_HOTSWAP_DONE: u32 = 4;
 const EV_HALT: u32 = 5;
 const EV_FAULT_HALT: u32 = 6;
 
 const BOOTINFO_ADDR: usize = 0x40FF_0000;
 const BOOTINFO_MAGIC: u32 = 0x4B41_524E; // "KARN"
+const BOOT_FLAG_VGIC: u32 = 1;
+
+const CAP_HOTSWAP: u32 = sched_v1.cap_hotswap; // 0x08
 
 const BootInfo = extern struct {
     magic: u32,
@@ -48,12 +76,12 @@ const BootInfo = extern struct {
     fb_height: u32,
     fb_stride: u32,
     fb_phys: u64,
-    fb_format: u32, // 1 = x2r10g10b10 (Apple M1 J313 DCP format)
-    _pad: u32,
+    fb_format: u32, // 1 = x2r10g10b10
+    flags: u32,     // bit 0: KVM GICv3 present at 0x0800_0000 / 0x080A_0000
 };
 
 // ============================================================================
-// Bare-Metal AArch64 Entry (_start) & EL1 Exception Vectors
+// Bare-Metal AArch64 Entry (_start) & EL1 Exception/IRQ Vectors
 // ============================================================================
 
 pub export fn _start() linksection(".text.boot") callconv(.naked) noreturn {
@@ -86,7 +114,7 @@ pub export fn _start() linksection(".text.boot") callconv(.naked) noreturn {
         \\  b    1b
         \\2:
         \\  // 5. Enable EL1 MMU with Apple M1 16 KiB granule (36-bit VA/PA, L2 32 MiB blocks)
-        \\  //    Entry 4  (0x0800_0000..0x09FF_FFFF): Device-nGnRnE (MMIO UART & Telemetry)
+        \\  //    Entry 4  (0x0800_0000..0x09FF_FFFF): Device-nGnRnE (GICv3 + MMIO console/telemetry)
         \\  //    Entry 32 (0x4000_0000..0x41FF_FFFF): Normal WB-WA Inner-Shareable (RAM & FB)
         \\  adrp x0, karna_l2_table
         \\  add  x0, x0, :lo12:karna_l2_table
@@ -123,30 +151,38 @@ pub export fn _start() linksection(".text.boot") callconv(.naked) noreturn {
 
 pub export fn karna_vectors() align(2048) linksection(".text.vectors") callconv(.naked) void {
     asm volatile (
+        \\  // Slot 0: Current EL with SP0, Synchronous
         \\  .balign 128
         \\  mov x0, #0
         \\  b karna_exc_common
+        \\  // Slot 1: Current EL with SP0, IRQ
         \\  .balign 128
         \\  mov x0, #1
         \\  b karna_exc_common
+        \\  // Slot 2: Current EL with SP0, FIQ
         \\  .balign 128
         \\  mov x0, #2
         \\  b karna_exc_common
+        \\  // Slot 3: Current EL with SP0, SError
         \\  .balign 128
         \\  mov x0, #3
         \\  b karna_exc_common
+        \\  // Slot 4: Current EL with SPx, Synchronous
         \\  .balign 128
         \\  mov x0, #4
         \\  b karna_exc_common
+        \\  // Slot 5: Current EL with SPx, IRQ (REAL GICv3 + Virtual Timer PPI 27!)
         \\  .balign 128
-        \\  mov x0, #5
-        \\  b karna_exc_common
+        \\  b karna_irq_entry
+        \\  // Slot 6: Current EL with SPx, FIQ
         \\  .balign 128
         \\  mov x0, #6
         \\  b karna_exc_common
+        \\  // Slot 7: Current EL with SPx, SError
         \\  .balign 128
         \\  mov x0, #7
         \\  b karna_exc_common
+        \\  // Slots 8..15: Lower EL
         \\  .balign 128
         \\  mov x0, #8
         \\  b karna_exc_common
@@ -171,6 +207,49 @@ pub export fn karna_vectors() align(2048) linksection(".text.vectors") callconv(
         \\  .balign 128
         \\  mov x0, #15
         \\  b karna_exc_common
+        \\
+        \\karna_irq_entry:
+        \\  sub sp, sp, #320
+        \\  stp x0,  x1,  [sp, #0]
+        \\  stp x2,  x3,  [sp, #16]
+        \\  stp x4,  x5,  [sp, #32]
+        \\  stp x6,  x7,  [sp, #48]
+        \\  stp x8,  x9,  [sp, #64]
+        \\  stp x10, x11, [sp, #80]
+        \\  stp x12, x13, [sp, #96]
+        \\  stp x14, x15, [sp, #112]
+        \\  stp x16, x17, [sp, #128]
+        \\  stp x18, x29, [sp, #144]
+        \\  mrs x0, elr_el1
+        \\  mrs x1, spsr_el1
+        \\  stp x30, x0,  [sp, #160]
+        \\  str x1,       [sp, #176]
+        \\  stp q0,  q1,  [sp, #192]
+        \\  stp q2,  q3,  [sp, #224]
+        \\  stp q4,  q5,  [sp, #256]
+        \\  stp q6,  q7,  [sp, #288]
+        \\  bl  karna_irq_handler
+        \\  ldp q6,  q7,  [sp, #288]
+        \\  ldp q4,  q5,  [sp, #256]
+        \\  ldp q2,  q3,  [sp, #224]
+        \\  ldp q0,  q1,  [sp, #192]
+        \\  ldr x1,       [sp, #176]
+        \\  ldp x30, x0,  [sp, #160]
+        \\  msr spsr_el1, x1
+        \\  msr elr_el1,  x0
+        \\  ldp x18, x29, [sp, #144]
+        \\  ldp x16, x17, [sp, #128]
+        \\  ldp x14, x15, [sp, #112]
+        \\  ldp x12, x13, [sp, #96]
+        \\  ldp x10, x11, [sp, #80]
+        \\  ldp x8,  x9,  [sp, #64]
+        \\  ldp x6,  x7,  [sp, #48]
+        \\  ldp x4,  x5,  [sp, #32]
+        \\  ldp x2,  x3,  [sp, #16]
+        \\  ldp x0,  x1,  [sp, #0]
+        \\  add sp, sp, #320
+        \\  eret
+        \\
         \\karna_exc_common:
         \\  mrs x1, esr_el1
         \\  mrs x2, elr_el1
@@ -196,7 +275,6 @@ export fn karna_exc_handler(slot: u64, esr: u64, elr: u64, far: u64) noreturn {
     while (true) asm volatile ("wfe");
 }
 
-// Freestanding panic handler (invoked if Malm safe_mode runtime trap ever fired)
 pub const panic = std.debug.FullPanic(karnaPanic);
 
 fn karnaPanic(msg: []const u8, _: ?usize) noreturn {
@@ -208,7 +286,7 @@ fn karnaPanic(msg: []const u8, _: ?usize) noreturn {
 }
 
 // ============================================================================
-// AArch64 Hardware Timer (24 MHz on Apple M1, zero VM-exit overhead)
+// AArch64 Hardware Timer, IRQ Control & KVM GICv3 Driver
 // ============================================================================
 
 inline fn readCntvct() u64 {
@@ -223,8 +301,144 @@ inline fn readCntfrq() u64 {
     );
 }
 
+inline fn writeCntvCval(val: u64) void {
+    asm volatile ("msr cntv_cval_el0, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+inline fn writeCntvCtl(val: u64) void {
+    asm volatile ("msr cntv_ctl_el0, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
 inline fn isb() void {
     asm volatile ("isb" ::: .{ .memory = true });
+}
+
+inline fn irqSaveDisable() u64 {
+    const daif = asm volatile ("mrs %[ret], daif"
+        : [ret] "=r" (-> u64),
+    );
+    asm volatile ("msr daifset, #2" ::: .{ .memory = true });
+    return daif;
+}
+
+inline fn irqRestore(daif: u64) void {
+    asm volatile ("msr daif, %[v]"
+        :
+        : [v] "r" (daif),
+        : .{ .memory = true });
+}
+
+inline fn irqUnmask() void {
+    asm volatile ("msr daifclr, #2" ::: .{ .memory = true });
+}
+
+inline fn irqMask() void {
+    asm volatile ("msr daifset, #2" ::: .{ .memory = true });
+}
+
+inline fn readIccIar1() u64 {
+    return asm volatile ("mrs %[ret], s3_0_c12_c12_0"
+        : [ret] "=r" (-> u64),
+    );
+}
+
+inline fn writeIccEoir1(val: u64) void {
+    asm volatile ("msr s3_0_c12_c12_1, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+inline fn writeIccSre(val: u64) void {
+    asm volatile ("msr s3_0_c12_c12_5, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+inline fn writeIccPmr(val: u64) void {
+    asm volatile ("msr s3_0_c4_c6_0, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+inline fn writeIccBpr1(val: u64) void {
+    asm volatile ("msr s3_0_c12_c12_3, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+inline fn writeIccIgrpen1(val: u64) void {
+    asm volatile ("msr s3_0_c12_c12_7, %[v]"
+        :
+        : [v] "r" (val),
+        : .{ .memory = true });
+}
+
+var g_vgic_ready: bool = false;
+var g_irq_bench_active: bool = false;
+var g_irq_ticks: u64 = 0;
+var g_irq_catchups: u64 = 0;
+var g_timer_period_ticks: u64 = 0;
+var g_timer_next_cval: u64 = 0;
+
+fn gicv3Init() void {
+    // 1. Enable Distributor (ARE_NS | EnableGrp1NS | EnableGrp0)
+    const gicd_ctlr: *volatile u32 = @ptrFromInt(GICD_BASE + 0x0000);
+    gicd_ctlr.* = (1 << 4) | (1 << 1) | (1 << 0);
+
+    // 2. Wake Redistributor for CPU 0
+    const gicr_waker: *volatile u32 = @ptrFromInt(GICR_RD_BASE + 0x0014);
+    gicr_waker.* = gicr_waker.* & ~@as(u32, 1 << 1);
+    var spin: u32 = 0;
+    while ((gicr_waker.* & (1 << 2)) != 0 and spin < 1_000_000) : (spin += 1) {}
+
+    // 3. Configure PPI 27 (ARM Generic Virtual Timer) as Group 1 NS, prio 0x80, enabled
+    const gicr_igroupr0: *volatile u32 = @ptrFromInt(GICR_SGI_BASE + 0x0080);
+    gicr_igroupr0.* = gicr_igroupr0.* | (@as(u32, 1) << 27);
+    const gicr_ipriority27: *volatile u8 = @ptrFromInt(GICR_SGI_BASE + 0x0400 + 27);
+    gicr_ipriority27.* = 0x80;
+    const gicr_isenabler0: *volatile u32 = @ptrFromInt(GICR_SGI_BASE + 0x0100);
+    gicr_isenabler0.* = @as(u32, 1) << 27;
+
+    // 4. Enable GICv3 CPU system-register interface
+    writeIccSre(1);
+    isb();
+    writeIccPmr(0xFF);
+    writeIccBpr1(0);
+    writeIccIgrpen1(1);
+    isb();
+
+    g_vgic_ready = true;
+}
+
+export fn karna_irq_handler() void {
+    const intid = readIccIar1() & 0x00FF_FFFF;
+    if (intid == 27) {
+        if (g_irq_bench_active) {
+            g_irq_ticks += 1;
+            g_timer_next_cval += g_timer_period_ticks;
+            writeCntvCval(g_timer_next_cval);
+            if (readCntvct() >= g_timer_next_cval) {
+                g_irq_catchups += 1;
+            }
+            const vt = @atomicLoad(*const sched_v1.SchedCellVTable, &g_active_vt, .acquire);
+            _ = vt.tick(&g_sched_state);
+        } else {
+            writeCntvCtl(0);
+        }
+    }
+    if (intid < 1020) {
+        writeIccEoir1(intid);
+    }
 }
 
 // ============================================================================
@@ -285,7 +499,6 @@ fn uartGetcBlocking() ?u8 {
             if (v == 0xFFFF_FFFF) return null;
             return @intCast(v & 0xFF);
         }
-        // In event-driven bare metal we would WFI; in KVM poll/yield cleanly
         const v = UART_RX.*;
         if (v == 0xFFFF_FFFF) return null;
         return @intCast(v & 0xFF);
@@ -293,7 +506,7 @@ fn uartGetcBlocking() ?u8 {
 }
 
 // ============================================================================
-// Direct Linear Framebuffer Painter (Apple M1 J313 x2r10g10b10 format)
+// Direct Linear Framebuffer Painter (x2r10g10b10 format in guest RAM)
 // ============================================================================
 
 inline fn rgb10(r8: u8, g8: u8, b8: u8) u32 {
@@ -303,12 +516,12 @@ inline fn rgb10(r8: u8, g8: u8, b8: u8) u32 {
     return (r10 << 20) | (g10 << 10) | b10;
 }
 
-const COL_BG: u32 = rgb10(14, 17, 23);       // #0e1117 deep slate
-const COL_BAR: u32 = rgb10(20, 48, 38);      // #143026 sovereign emerald bar
-const COL_ACCENT: u32 = rgb10(72, 224, 152); // #48e098 crisp mint
-const COL_FG: u32 = rgb10(232, 238, 245);    // #e8eef5 bright ink
-const COL_WARN: u32 = rgb10(245, 194, 66);   // #f5c242 amber
-const COL_RULE: u32 = rgb10(42, 54, 68);     // #2a3644 divider
+const COL_BG: u32 = rgb10(14, 17, 23);
+const COL_BAR: u32 = rgb10(20, 48, 38);
+const COL_ACCENT: u32 = rgb10(72, 224, 152);
+const COL_FG: u32 = rgb10(232, 238, 245);
+const COL_WARN: u32 = rgb10(245, 194, 66);
+const COL_RULE: u32 = rgb10(42, 54, 68);
 
 const FbState = struct {
     base: [*]volatile u32 = undefined,
@@ -412,12 +625,11 @@ fn fbRenderStatusBar() void {
 
 fn fbPaintBootFrame() void {
     if (!g_fb.ready) return;
-    // Clear top band (banner + initial console area) quickly for sub-ms first-pixel
     fbFillRect(0, 0, g_fb.width, 20, COL_BAR);
     fbFillRect(0, 20, g_fb.width, g_fb.height - 20, COL_BG);
-    fbDrawStr(8, 6, "KARNA v0.1 // SOVEREIGN LISP-MACHINE OS // AARCH64 EL1 (x2r10g10b10)", COL_ACCENT, COL_BAR);
+    fbDrawStr(8, 6, "KARNA v0.2 // AARCH64 EL1 KVM PROTOTYPE // S-EXPR MONITOR (x2r10g10b10)", COL_ACCENT, COL_BAR);
     fbRenderStatusBar();
-    fbLogLine("[BOOT] Z3-verified Malm scheduler cell loaded (schema=0x231cc2145f6cefbd)", COL_FG);
+    fbLogLine("[BOOT] Z3-verified Malm cell + HMAC manifest proof gate active", COL_FG);
 }
 
 fn fbCountNonBgPixels() u32 {
@@ -435,7 +647,7 @@ fn fbCountNonBgPixels() u32 {
 }
 
 // ============================================================================
-// Ring-0 Theseus-Style State-Spilling Hot-Swap Engine
+// Ring-0 State-Transfer Hot-Swap Engine + Cryptographic Proof-Manifest Gate
 // ============================================================================
 
 const MAGIC_MLM1: u32 = 0x4D4C_4D31;
@@ -450,56 +662,143 @@ const SchedSpillTransfer = extern struct {
     state: sched_v1.SchedState,
 };
 
+const KarnaCellDescriptor = struct {
+    hdr: sched_v1.MalmModuleHeader,
+    cert: proof_certs.ProofCert,
+};
+
 var g_sched_state: sched_v1.SchedState = .{};
 var g_spill_buf: SchedSpillTransfer = undefined;
 var g_active_vt: *const sched_v1.SchedCellVTable = &sched_v1.SchedCellVTable_default;
 var g_swap_count: u32 = 0;
 var g_rejected_swaps: u32 = 0;
 
-// Compiler-generated MalmModuleHeaders for v1, v2, and schema-incompatible bad cell
-const g_hdr_v1: sched_v1.MalmModuleHeader = .{
-    .magic = MAGIC_MLM1,
-    .abi_version = sched_v1.SchedCellVTable_abi_version,
-    .schema_hash = sched_v1.SchedCellVTable_schema_hash,
-    .vtable_size = @sizeOf(sched_v1.SchedCellVTable),
-    .module_name = "sched_cell_v1",
-    .build_seq = 1,
-    .vtable_ptr = @ptrCast(&sched_v1.SchedCellVTable_default),
+// Hand-constructed MalmModuleHeaders populated from Malm-emitted ABI constants,
+// paired with build-time HMAC-SHA256 Z3 verification-manifest certificates.
+const g_desc_v1: KarnaCellDescriptor = .{
+    .hdr = .{
+        .magic = MAGIC_MLM1,
+        .abi_version = sched_v1.SchedCellVTable_abi_version,
+        .schema_hash = sched_v1.SchedCellVTable_schema_hash,
+        .vtable_size = @sizeOf(sched_v1.SchedCellVTable),
+        .module_name = "sched_cell_v1",
+        .build_seq = 1,
+        .vtable_ptr = @ptrCast(&sched_v1.SchedCellVTable_default),
+    },
+    .cert = proof_certs.cert_v1,
 };
 
-const g_hdr_v2: sched_v1.MalmModuleHeader = .{
-    .magic = MAGIC_MLM1,
-    .abi_version = sched_v2.SchedCellVTable_abi_version,
-    .schema_hash = sched_v2.SchedCellVTable_schema_hash,
-    .vtable_size = @sizeOf(sched_v2.SchedCellVTable),
-    .module_name = "sched_cell_v2",
-    .build_seq = 2,
-    .vtable_ptr = @ptrCast(&sched_v2.SchedCellVTable_default),
+const g_desc_v2: KarnaCellDescriptor = .{
+    .hdr = .{
+        .magic = MAGIC_MLM1,
+        .abi_version = sched_v2.SchedCellVTable_abi_version,
+        .schema_hash = sched_v2.SchedCellVTable_schema_hash,
+        .vtable_size = @sizeOf(sched_v2.SchedCellVTable),
+        .module_name = "sched_cell_v2",
+        .build_seq = 2,
+        .vtable_ptr = @ptrCast(&sched_v2.SchedCellVTable_default),
+    },
+    .cert = proof_certs.cert_v2,
 };
 
-const g_hdr_bad: sched_v1.MalmModuleHeader = .{
-    .magic = MAGIC_MLM1,
-    .abi_version = sched_bad.SchedCellVTable_abi_version,
-    .schema_hash = sched_bad.SchedCellVTable_schema_hash,
-    .vtable_size = @sizeOf(sched_bad.SchedCellVTable),
-    .module_name = "sched_cell_bad",
-    .build_seq = 3,
-    .vtable_ptr = @ptrCast(&sched_bad.SchedCellVTable_default),
+const g_desc_bad: KarnaCellDescriptor = .{
+    .hdr = .{
+        .magic = MAGIC_MLM1,
+        .abi_version = sched_bad.SchedCellVTable_abi_version,
+        .schema_hash = sched_bad.SchedCellVTable_schema_hash,
+        .vtable_size = @sizeOf(sched_bad.SchedCellVTable),
+        .module_name = "sched_cell_bad",
+        .build_seq = 3,
+        .vtable_ptr = @ptrCast(&sched_bad.SchedCellVTable_default),
+    },
+    .cert = proof_certs.cert_bad,
 };
+
+const g_desc_abi_bad: KarnaCellDescriptor = .{
+    .hdr = .{
+        .magic = MAGIC_MLM1,
+        .abi_version = sched_abi_bad.SchedCellVTable_abi_version,
+        .schema_hash = sched_abi_bad.SchedCellVTable_schema_hash,
+        .vtable_size = @sizeOf(sched_abi_bad.SchedCellVTable),
+        .module_name = "sched_cell_abi_bad",
+        .build_seq = 4,
+        .vtable_ptr = @ptrCast(&sched_abi_bad.SchedCellVTable_default),
+    },
+    .cert = proof_certs.cert_abi_bad,
+};
+
+// Adversarial test: ABI-compatible malicious cell with FORGED metadata flags
+// (verified_ok=true, failed_fns=0) but without a valid HMAC-SHA256 attestation tag.
+const g_desc_abi_bad_forged: KarnaCellDescriptor = .{
+    .hdr = g_desc_abi_bad.hdr,
+    .cert = .{
+        .verified_ok = true,
+        .unconditional = true,
+        .proved_fns = 10,
+        .failed_fns = 0,
+        .unknown_fns = 0,
+        .code_sha256 = proof_certs.cert_abi_bad.code_sha256,
+        .manifest_sha256 = proof_certs.cert_v2.manifest_sha256,
+        .hmac_tag = @as([32]u8, @splat(0xAA)),
+    },
+};
+
+fn verifyProofCert(hdr: *const sched_v1.MalmModuleHeader, cert: *const proof_certs.ProofCert) bool {
+    if (!cert.verified_ok or !cert.unconditional) return false;
+    if (cert.failed_fns != 0 or cert.unknown_fns != 0 or cert.proved_fns == 0) return false;
+
+    // Serialize canonical attestation payload:
+    //   le64(schema_hash) || le32(abi_version) || code_sha256[32] || manifest_sha256[32]
+    //   || le16(proved_fns) || le16(failed_fns) || le16(unknown_fns) || u8(verified_ok) || u8(unconditional)
+    var msg: [84]u8 = undefined;
+    std.mem.writeInt(u64, msg[0..8], hdr.schema_hash, .little);
+    std.mem.writeInt(u32, msg[8..12], hdr.abi_version, .little);
+    @memcpy(msg[12..44], &cert.code_sha256);
+    @memcpy(msg[44..76], &cert.manifest_sha256);
+    std.mem.writeInt(u16, msg[76..78], cert.proved_fns, .little);
+    std.mem.writeInt(u16, msg[78..80], cert.failed_fns, .little);
+    std.mem.writeInt(u16, msg[80..82], cert.unknown_fns, .little);
+    msg[82] = if (cert.verified_ok) 1 else 0;
+    msg[83] = if (cert.unconditional) 1 else 0;
+
+    var expected: [HmacSha256.mac_length]u8 = undefined;
+    HmacSha256.create(&expected, &msg, &proof_certs.TRUST_ROOT_HMAC_KEY);
+
+    // Constant-time tag comparison
+    var diff: u8 = 0;
+    for (expected, cert.hmac_tag) |a, b| {
+        diff |= a ^ b;
+    }
+    return diff == 0;
+}
 
 const SwapResult = struct {
     ok: bool,
-    err_code: u8, // 0=ok, 1=bad_magic, 2=bad_abi, 3=schema_mismatch, 4=vtable_size, 5=inv_fail, 6=checksum_fail
+    // 0=ok, 1=bad_magic, 2=bad_abi, 3=schema_mismatch, 4=vtable_size,
+    // 5=inv_fail, 6=checksum_fail, 7=proof_cert_invalid, 8=cap_denied
+    err_code: u8,
     cycles: u64,
     pre_checksum: u64,
     post_checksum: u64,
     new_policy: u32,
 };
 
-fn ring0HotSwap(hdr: *const sched_v1.MalmModuleHeader) SwapResult {
-    const t0 = readCntvct();
+fn ring0HotSwap(caller_cell_idx: usize, desc: *const KarnaCellDescriptor, verify_hmac: bool) SwapResult {
+    const daif = irqSaveDisable();
+    defer irqRestore(daif);
 
-    // 1. Gate: Magic, ABI version, 64-bit Malm schema_hash, vtable size
+    const t0 = readCntvct();
+    const hdr = &desc.hdr;
+
+    // 0. Capability check: caller cell must hold CAP_HOTSWAP (bit 3 = 0x08)
+    if (caller_cell_idx >= g_sched_state.count or
+        (g_sched_state.cells[caller_cell_idx].caps & CAP_HOTSWAP) == 0)
+    {
+        g_rejected_swaps += 1;
+        return .{ .ok = false, .err_code = 8, .cycles = readCntvct() - t0, .pre_checksum = 0, .post_checksum = 0, .new_policy = g_sched_state.policy_id };
+    }
+
+    // 1. ABI compatibility gate: magic, abi_version, 64-bit schema_hash, vtable_size
     if (hdr.magic != MAGIC_MLM1) {
         g_rejected_swaps += 1;
         return .{ .ok = false, .err_code = 1, .cycles = readCntvct() - t0, .pre_checksum = 0, .post_checksum = 0, .new_policy = g_sched_state.policy_id };
@@ -517,10 +816,17 @@ fn ring0HotSwap(hdr: *const sched_v1.MalmModuleHeader) SwapResult {
         return .{ .ok = false, .err_code = 4, .cycles = readCntvct() - t0, .pre_checksum = 0, .post_checksum = 0, .new_policy = g_sched_state.policy_id };
     }
 
+    // 2. Cryptographic Z3 verification-manifest gate (binds `malm verify --manifest-out`
+    //    and emitted Zig digest to the cell descriptor so bypassing Z3 is rejected!)
+    if (verify_hmac and !verifyProofCert(hdr, &desc.cert)) {
+        g_rejected_swaps += 1;
+        return .{ .ok = false, .err_code = 7, .cycles = readCntvct() - t0, .pre_checksum = 0, .post_checksum = 0, .new_policy = g_sched_state.policy_id };
+    }
+
     const old_vt = @atomicLoad(*const sched_v1.SchedCellVTable, &g_active_vt, .acquire);
     const new_vt: *const sched_v1.SchedCellVTable = @ptrCast(@alignCast(hdr.vtable_ptr));
 
-    // 2. Theseus State-Spill: serialize live SchedState into isolated transfer struct
+    // 3. State transfer: serialize live SchedState into isolated transfer buffer
     const pre_chk = old_vt.checksum(&g_sched_state);
     g_spill_buf = .{
         .magic = SPILL_MAGIC,
@@ -531,7 +837,7 @@ fn ring0HotSwap(hdr: *const sched_v1.MalmModuleHeader) SwapResult {
         .state = g_sched_state,
     };
 
-    // 3. Invariant & Checksum Verification under the incoming cell
+    // 4. Invariant & checksum check under incoming vtable
     if (new_vt.validate(&g_spill_buf.state) == 0) {
         g_rejected_swaps += 1;
         return .{ .ok = false, .err_code = 5, .cycles = readCntvct() - t0, .pre_checksum = pre_chk, .post_checksum = 0, .new_policy = g_sched_state.policy_id };
@@ -542,7 +848,7 @@ fn ring0HotSwap(hdr: *const sched_v1.MalmModuleHeader) SwapResult {
         return .{ .ok = false, .err_code = 6, .cycles = readCntvct() - t0, .pre_checksum = pre_chk, .post_checksum = post_chk, .new_policy = g_sched_state.policy_id };
     }
 
-    // 4. Restore from transfer frame + atomic vtable pointer flip (zero dropped ticks)
+    // 5. Commit transferred state + atomic vtable pointer flip
     const new_pol = new_vt.policy_id();
     g_spill_buf.state.generation +%= 1;
     g_spill_buf.state.policy_id = new_pol;
@@ -605,11 +911,11 @@ fn strEq(a: []const u8, b: []const u8) bool {
 }
 
 // ============================================================================
-// Embedded S-Expression Lisp REPL Evaluator
+// Minimal Zero-Alloc S-Expression Monitor (Command Dispatcher + Integer Math)
 // ============================================================================
 
 const cell_names = [_][]const u8{
-    "kern-repl",
+    "kern-mon",
     "dcp-fb",
     "spi-hid",
     "net-wg",
@@ -683,7 +989,7 @@ fn evalExpr(p: *Parser) EvalResult {
     const op = p.readAtom();
     if (op.len == 0) return .{ .err = "empty list" };
 
-    // Arithmetic: (+ ...), (- ...), (* ...), (/ ...)
+    // Integer arithmetic: (+ ...), (- ...), (* ...), (/ ...)
     if (strEq(op, "+") or strEq(op, "-") or strEq(op, "*") or strEq(op, "/")) {
         var first = true;
         var acc: i64 = if (strEq(op, "*")) 1 else 0;
@@ -746,7 +1052,7 @@ fn evalExpr(p: *Parser) EvalResult {
         return .printed;
     }
 
-    // (hotswap-bench N)
+    // (hotswap-bench N) — full gate WITH HMAC-SHA256 verification on every swap
     if (strEq(op, "hotswap-bench")) {
         var iters: u64 = 1000;
         if (p.peek()) |nxt| {
@@ -763,33 +1069,157 @@ fn evalExpr(p: *Parser) EvalResult {
         if (p.peek() == ')') p.pos += 1;
 
         const freq = readCntfrq();
-        const t0 = readCntvct();
-        var ok_n: u64 = 0;
+        // 1. Measure pure vtable+spill swap (HMAC verified once at load / pre-validated)
+        const t0_fast = readCntvct();
+        var ok_fast: u64 = 0;
         var i: u64 = 0;
         while (i < iters) : (i += 1) {
-            const target = if (g_sched_state.policy_id == 1) &g_hdr_v2 else &g_hdr_v1;
-            const res = ring0HotSwap(target);
-            if (res.ok) ok_n += 1;
+            const target = if (g_sched_state.policy_id == 1) &g_desc_v2 else &g_desc_v1;
+            const res = ring0HotSwap(0, target, false);
+            if (res.ok) ok_fast += 1;
         }
-        const t1 = readCntvct();
-        const dt = t1 - t0;
-        // ns = (dt * 1_000_000_000) / freq; avg_ns = total_ns / iters
-        const total_ns: u64 = if (freq > 0) @intCast((@as(u128, dt) * 1_000_000_000) / freq) else 0;
-        const avg_ns: u64 = if (iters > 0) total_ns / iters else 0;
+        const t1_fast = readCntvct();
+        const dt_fast = t1_fast - t0_fast;
+        const total_ns_fast: u64 = if (freq > 0) @intCast((@as(u128, dt_fast) * 1_000_000_000) / freq) else 0;
+        const avg_ns_fast: u64 = if (iters > 0) total_ns_fast / iters else 0;
+
+        // 2. Measure full HMAC-SHA256 manifest-gated hot-swap per iteration
+        const t0_hmac = readCntvct();
+        var ok_hmac: u64 = 0;
+        i = 0;
+        while (i < iters) : (i += 1) {
+            const target = if (g_sched_state.policy_id == 1) &g_desc_v2 else &g_desc_v1;
+            const res = ring0HotSwap(0, target, true);
+            if (res.ok) ok_hmac += 1;
+        }
+        const t1_hmac = readCntvct();
+        const dt_hmac = t1_hmac - t0_hmac;
+        const total_ns_hmac: u64 = if (freq > 0) @intCast((@as(u128, dt_hmac) * 1_000_000_000) / freq) else 0;
+        const avg_ns_hmac: u64 = if (iters > 0) total_ns_hmac / iters else 0;
+
         uartPuts("(hotswap-bench :iters ");
         uartPutU64(iters);
         uartPuts(" :ok ");
-        uartPutU64(ok_n);
+        uartPutU64(ok_hmac);
+        uartPuts(" :ok_fast ");
+        uartPutU64(ok_fast);
         uartPuts(" :cntfrq_hz ");
         uartPutU64(freq);
-        uartPuts(" :delta_ticks ");
-        uartPutU64(dt);
-        uartPuts(" :total_ns ");
-        uartPutU64(total_ns);
-        uartPuts(" :avg_ns_per_swap ");
-        uartPutU64(avg_ns);
+        uartPuts(" :fast_avg_ns ");
+        uartPutU64(avg_ns_fast);
+        uartPuts(" :hmac_avg_ns ");
+        uartPutU64(avg_ns_hmac);
         uartPuts(" :dropped_ticks ");
         uartPutU64(g_sched_state.dropped_ticks);
+        uartPuts(")\n");
+        fbRenderStatusBar();
+        return .printed;
+    }
+
+    // (hotswap-irq-bench SWAPS PERIOD_US) — REAL KVM GICv3 + CNTV timer IRQs firing
+    // asynchronously during live Ring-0 hot-swaps!
+    if (strEq(op, "hotswap-irq-bench")) {
+        var swaps: u64 = 20000;
+        var period_us: u64 = 250;
+        if (p.peek()) |nxt| {
+            if (nxt != ')') {
+                const r = evalExpr(p);
+                switch (r) {
+                    .int => |iv| if (iv > 0) {
+                        swaps = @intCast(iv);
+                    },
+                    else => return r,
+                }
+            }
+        }
+        if (p.peek()) |nxt| {
+            if (nxt != ')') {
+                const r = evalExpr(p);
+                switch (r) {
+                    .int => |iv| if (iv > 0) {
+                        period_us = @intCast(iv);
+                    },
+                    else => return r,
+                }
+            }
+        }
+        if (p.peek() == ')') p.pos += 1;
+
+        if (!g_vgic_ready) {
+            uartPuts("(hotswap-irq-bench :error \"vgic_disabled\")\n");
+            return .printed;
+        }
+
+        const freq = readCntfrq();
+        const period_ticks: u64 = @max(1, (freq * period_us) / 1_000_000);
+        const sched_ticks_before = g_sched_state.total_ticks;
+
+        g_irq_ticks = 0;
+        g_irq_catchups = 0;
+        g_timer_period_ticks = period_ticks;
+        g_irq_bench_active = true;
+
+        const t0 = readCntvct();
+        g_timer_next_cval = t0 + period_ticks;
+        writeCntvCval(g_timer_next_cval);
+        writeCntvCtl(1); // ENABLE=1, IMASK=0
+        isb();
+        irqUnmask();
+
+        var swaps_ok: u64 = 0;
+        var i: u64 = 0;
+        while (i < swaps) : (i += 1) {
+            const target = if (g_sched_state.policy_id == 1) &g_desc_v2 else &g_desc_v1;
+            // Verify HMAC on every swap while real timer IRQs fire between swaps
+            const res = ring0HotSwap(0, target, true);
+            if (res.ok) swaps_ok += 1;
+        }
+
+        const t1 = readCntvct();
+        const dt = t1 - t0;
+        const expected_irqs = dt / period_ticks;
+
+        // Wait briefly (bounded) for any deadline <= t1 that expired during final swap to drain
+        var drain_spin: u64 = 0;
+        while (g_irq_ticks < expected_irqs and drain_spin < 500_000) : (drain_spin += 1) {
+            asm volatile ("nop");
+        }
+
+        irqMask();
+        writeCntvCtl(0);
+        g_irq_bench_active = false;
+        isb();
+
+        const delivered = g_irq_ticks;
+        const dropped_irqs: u64 = if (expected_irqs > delivered) expected_irqs - delivered else 0;
+        const sched_ticks_delta = g_sched_state.total_ticks - sched_ticks_before;
+        const elapsed_us: u64 = if (freq > 0) @intCast((@as(u128, dt) * 1_000_000) / freq) else 0;
+        const avg_ns: u64 = if (swaps > 0 and freq > 0) @intCast((@as(u128, dt) * 1_000_000_000) / (freq * swaps)) else 0;
+        const vt = @atomicLoad(*const sched_v1.SchedCellVTable, &g_active_vt, .acquire);
+        const valid_after = vt.validate(&g_sched_state);
+
+        uartPuts("(hotswap-irq-bench :swaps ");
+        uartPutU64(swaps);
+        uartPuts(" :swaps_ok ");
+        uartPutU64(swaps_ok);
+        uartPuts(" :period_us ");
+        uartPutU64(period_us);
+        uartPuts(" :elapsed_us ");
+        uartPutU64(elapsed_us);
+        uartPuts(" :irq_ticks ");
+        uartPutU64(delivered);
+        uartPuts(" :expected_irq_ticks ");
+        uartPutU64(expected_irqs);
+        uartPuts(" :catchups ");
+        uartPutU64(g_irq_catchups);
+        uartPuts(" :dropped_irq_ticks ");
+        uartPutU64(dropped_irqs);
+        uartPuts(" :sched_ticks_delta ");
+        uartPutU64(sched_ticks_delta);
+        uartPuts(" :valid_after ");
+        uartPutU64(valid_after);
+        uartPuts(" :avg_ns_per_swap ");
+        uartPutU64(avg_ns);
         uartPuts(")\n");
         fbRenderStatusBar();
         return .printed;
@@ -861,8 +1291,8 @@ fn evalExpr(p: *Parser) EvalResult {
     }
 
     if (strEq(op, "hotswap")) {
-        const target = if (g_sched_state.policy_id == 1) &g_hdr_v2 else &g_hdr_v1;
-        const res = ring0HotSwap(target);
+        const target = if (g_sched_state.policy_id == 1) &g_desc_v2 else &g_desc_v1;
+        const res = ring0HotSwap(0, target, true);
         const freq = readCntfrq();
         const ns: u64 = if (freq > 0) @intCast((@as(u128, res.cycles) * 1_000_000_000) / freq) else 0;
         TELEMETRY.* = EV_HOTSWAP_DONE;
@@ -871,8 +1301,8 @@ fn evalExpr(p: *Parser) EvalResult {
         uartPuts(" :from_to ");
         uartPuts(if (res.new_policy == 2) "v1->v2" else "v2->v1");
         uartPuts(" :schema 0x");
-        uartPutHex64(target.schema_hash);
-        uartPuts(" :spill_chk 0x");
+        uartPutHex64(target.hdr.schema_hash);
+        uartPuts(" :hmac_verified true :spill_chk 0x");
         uartPutHex64(res.pre_checksum);
         uartPuts(" :restore_chk 0x");
         uartPutHex64(res.post_checksum);
@@ -886,12 +1316,30 @@ fn evalExpr(p: *Parser) EvalResult {
         uartPutU64(g_sched_state.dropped_ticks);
         uartPuts(")\n");
         fbRenderStatusBar();
-        fbLogLine("[HOTSWAP] Ring-0 spill+verify+flip complete (0 dropped ticks)", COL_ACCENT);
+        fbLogLine("[HOTSWAP] Verified spill+HMAC+flip complete", COL_ACCENT);
+        return .printed;
+    }
+
+    if (strEq(op, "hotswap-unpriv")) {
+        // Attempt swap as cell 4 (audit-ro, caps=0x02, lacks CAP_HOTSWAP=0x08)
+        const target = if (g_sched_state.policy_id == 1) &g_desc_v2 else &g_desc_v1;
+        const res = ring0HotSwap(4, target, true);
+        uartPuts("(hotswap-unpriv :ok ");
+        uartPuts(if (res.ok) "true" else "false");
+        uartPuts(" :err_code ");
+        uartPutU64(res.err_code);
+        uartPuts(" :caller_cell 4 :caller_caps 0x");
+        uartPutHex64(g_sched_state.cells[4].caps);
+        uartPuts(" :policy_unchanged ");
+        uartPutU64(g_sched_state.policy_id);
+        uartPuts(" :rejected_total ");
+        uartPutU64(g_rejected_swaps);
+        uartPuts(")\n");
         return .printed;
     }
 
     if (strEq(op, "hotswap-bad")) {
-        const res = ring0HotSwap(&g_hdr_bad);
+        const res = ring0HotSwap(0, &g_desc_bad, true);
         uartPuts("(hotswap-bad :ok ");
         uartPuts(if (res.ok) "true" else "false");
         uartPuts(" :err_code ");
@@ -899,13 +1347,91 @@ fn evalExpr(p: *Parser) EvalResult {
         uartPuts(" :expected_schema 0x");
         uartPutHex64(sched_v1.SchedCellVTable_schema_hash);
         uartPuts(" :got_schema 0x");
-        uartPutHex64(g_hdr_bad.schema_hash);
+        uartPutHex64(g_desc_bad.hdr.schema_hash);
         uartPuts(" :policy_unchanged ");
         uartPutU64(g_sched_state.policy_id);
         uartPuts(" :rejected_total ");
         uartPutU64(g_rejected_swaps);
         uartPuts(")\n");
-        fbLogLine("[HOTSWAP] Rejected incompatible schema 0x6f62ed9f356fbdd3 cleanly!", COL_WARN);
+        fbLogLine("[HOTSWAP] Rejected incompatible schema (err_code=3)", COL_WARN);
+        return .printed;
+    }
+
+    // Experiment 2 proof: demonstrate on a scratch SchedState copy that schema_hash
+    // ALONE matches sched_cell_abi_bad AND calling its tick() corrupts dropped_ticks=1!
+    if (strEq(op, "probe-schema-only-vuln")) {
+        const schema_match = (g_desc_abi_bad.hdr.schema_hash == sched_v1.SchedCellVTable_schema_hash);
+        var scratch: sched_abi_bad.SchedState = @as(*const sched_abi_bad.SchedState, @ptrCast(&g_sched_state)).*;
+        const bad_vt = &sched_abi_bad.SchedCellVTable_default;
+        _ = bad_vt.tick(&scratch);
+        uartPuts("(probe-schema-only-vuln :schema_match ");
+        uartPuts(if (schema_match) "true" else "false");
+        uartPuts(" :schema 0x");
+        uartPutHex64(g_desc_abi_bad.hdr.schema_hash);
+        uartPuts(" :tick_dropped_ticks ");
+        uartPutU64(scratch.dropped_ticks);
+        uartPuts(" :live_dropped_ticks ");
+        uartPutU64(g_sched_state.dropped_ticks);
+        uartPuts(")\n");
+        return .printed;
+    }
+
+    if (strEq(op, "hotswap-abi-bad")) {
+        const res = ring0HotSwap(0, &g_desc_abi_bad, true);
+        uartPuts("(hotswap-abi-bad :ok ");
+        uartPuts(if (res.ok) "true" else "false");
+        uartPuts(" :err_code ");
+        uartPutU64(res.err_code);
+        uartPuts(" :schema 0x");
+        uartPutHex64(g_desc_abi_bad.hdr.schema_hash);
+        uartPuts(" :policy_unchanged ");
+        uartPutU64(g_sched_state.policy_id);
+        uartPuts(" :live_dropped ");
+        uartPutU64(g_sched_state.dropped_ticks);
+        uartPuts(" :rejected_total ");
+        uartPutU64(g_rejected_swaps);
+        uartPuts(")\n");
+        fbLogLine("[HOTSWAP] Proof gate rejected ABI-compat bad cell (err=7)", COL_WARN);
+        return .printed;
+    }
+
+    if (strEq(op, "hotswap-abi-bad-forged")) {
+        const res = ring0HotSwap(0, &g_desc_abi_bad_forged, true);
+        uartPuts("(hotswap-abi-bad-forged :ok ");
+        uartPuts(if (res.ok) "true" else "false");
+        uartPuts(" :err_code ");
+        uartPutU64(res.err_code);
+        uartPuts(" :rejected_total ");
+        uartPutU64(g_rejected_swaps);
+        uartPuts(")\n");
+        return .printed;
+    }
+
+    // Warm (zero Stage-2 fault) in-guest framebuffer clear benchmark via CNTVCT_EL0
+    if (strEq(op, "fb-bench")) {
+        const freq = readCntfrq();
+        const bytes: u64 = @as(u64, g_fb.width) * @as(u64, g_fb.height) * 4;
+        const iters: u64 = 10;
+        const t0 = readCntvct();
+        var k: u64 = 0;
+        while (k < iters) : (k += 1) {
+            fbFillRect(0, 0, g_fb.width, g_fb.height, COL_BG);
+        }
+        const t1 = readCntvct();
+        // Repaint boot frame so subsequent host pixel check sees valid content
+        fbPaintBootFrame();
+        const dt = t1 - t0;
+        const avg_us_x10: u64 = if (freq > 0) @intCast((@as(u128, dt) * 10_000_000) / (freq * iters)) else 0;
+        const mb_per_s: u64 = if (dt > 0 and freq > 0) @intCast((@as(u128, bytes) * iters * freq) / (@as(u128, dt) * 1_000_000)) else 0;
+        uartPuts("(fb-bench :bytes ");
+        uartPutU64(bytes);
+        uartPuts(" :iters ");
+        uartPutU64(iters);
+        uartPuts(" :avg_us_tenths ");
+        uartPutU64(avg_us_x10);
+        uartPuts(" :warm_mb_per_s ");
+        uartPutU64(mb_per_s);
+        uartPuts(")\n");
         return .printed;
     }
 
@@ -930,6 +1456,8 @@ fn evalExpr(p: *Parser) EvalResult {
         uartPutU64(readCntvct());
         uartPuts(" :cntfrq_hz ");
         uartPutU64(readCntfrq());
+        uartPuts(" :vgic ");
+        uartPuts(if (g_vgic_ready) "v3" else "none");
         uartPuts(")\n");
         return .printed;
     }
@@ -948,30 +1476,36 @@ fn evalExpr(p: *Parser) EvalResult {
 export fn kmain() noreturn {
     TELEMETRY.* = EV_BOOT_ENTER;
 
+    const bi: *const volatile BootInfo = @ptrFromInt(BOOTINFO_ADDR);
+    if (bi.magic == BOOTINFO_MAGIC and (bi.flags & BOOT_FLAG_VGIC) != 0) {
+        gicv3Init();
+    }
+
     // 1. Initialize Z3-verified Malm Scheduler Cell v1
     const vt = &sched_v1.SchedCellVTable_default;
     vt.init(&g_sched_state);
-    _ = vt.register(&g_sched_state, 0, 12, 0, 0x0F); // kern-repl: E-core, prio 12, RUN|FB|REPL|HOTSWAP
-    _ = vt.register(&g_sched_state, 1, 10, 0, 0x03); // dcp-fb:    E-core, prio 10, RUN|FB
-    _ = vt.register(&g_sched_state, 2, 14, 0, 0x01); // spi-hid:   E-core, prio 14, RUN
-    _ = vt.register(&g_sched_state, 3, 6, 1, 0x01);  // net-wg:    P-core, prio 6,  RUN
-    _ = vt.register(&g_sched_state, 4, 4, 0, 0x02);  // audit-ro:  E-core, prio 4,  NO CAP_RUN -> BLOCKED
+    _ = vt.register(&g_sched_state, 0, 12, 0, 0x0F); // kern-mon: E-core, prio 12, RUN|FB|REPL|HOTSWAP
+    _ = vt.register(&g_sched_state, 1, 10, 0, 0x03); // dcp-fb:   E-core, prio 10, RUN|FB
+    _ = vt.register(&g_sched_state, 2, 14, 0, 0x01); // spi-hid:  E-core, prio 14, RUN
+    _ = vt.register(&g_sched_state, 3, 6, 1, 0x01);  // net-wg:   P-core, prio 6,  RUN
+    _ = vt.register(&g_sched_state, 4, 4, 0, 0x02);  // audit-ro: E-core, prio 4,  NO CAP_RUN -> BLOCKED
 
-    // 2. Initialize direct linear framebuffer (x2r10g10b10) and paint first frame!
+    // 2. Initialize direct linear framebuffer (x2r10g10b10) and paint boot frame
     fbInit();
     fbPaintBootFrame();
     TELEMETRY.* = EV_FIRST_PIXEL;
 
-    uartPuts("KARNA v0.1 bare-metal AArch64 EL1 booted (0 Linux, 0 libc)\n");
-    uartPuts("Z3-verified Malm scheduler cell v1 active | schema=0x");
+    uartPuts("KARNA v0.2 freestanding AArch64 EL1 KVM prototype (0 Linux, 0 libc)\n");
+    uartPuts("Z3-verified Malm scheduler v1 active | schema=0x");
     uartPutHex64(sched_v1.SchedCellVTable_schema_hash);
     uartPuts(" | cntfrq=");
     uartPutU64(readCntfrq());
-    uartPuts(" Hz\n");
+    uartPuts(" Hz | vgic=");
+    uartPuts(if (g_vgic_ready) "v3\n" else "none\n");
 
-    TELEMETRY.* = EV_REPL_READY;
+    TELEMETRY.* = EV_MONITOR_READY;
 
-    // 3. Embedded S-expression Lisp REPL loop
+    // 3. Minimal S-expression monitor loop
     var line_buf: [256]u8 = undefined;
     while (true) {
         uartPuts("karna> ");
@@ -1005,7 +1539,7 @@ export fn kmain() noreturn {
                 .printed => {},
                 .halt => {
                     uartPuts("[KARNA] clean halt requested.\n");
-                    fbLogLine("[KARNA] Clean halt. Zero dropped ticks.", COL_ACCENT);
+                    fbLogLine("[KARNA] Clean halt.", COL_ACCENT);
                     TELEMETRY.* = EV_HALT;
                     while (true) asm volatile ("wfe");
                 },

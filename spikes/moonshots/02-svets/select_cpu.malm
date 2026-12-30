@@ -1,8 +1,18 @@
 ;; SVETS Prototype A — Verified Apple M1 (J313) sched_ext Routing Kernel in Malm.
-;; Modeled directly after desktop/build/j313-sched/src/{j313_sched.bpf.c,j313_route.h}.
+;; Modeled after desktop/build/j313-sched/src/{j313_sched.bpf.c,j313_route.h}.
 ;; Topology: CPUs 0..3 Icestorm (E-cores, mask 0x0F), CPUs 4..7 Firestorm (P-cores, mask 0xF0).
 ;; Classes: 0=RT_INTERACTIVE, 1=COMPOSITOR, 2=FOCUSED, 3=NORMAL, 4=BATCH_BG.
 ;; Regimes: 0=COOL_AC, 1=COOL_BAT, 2=WARM, 3=HOT_STRESS.
+;;
+;; Scope & Fidelity Notes (post-audit):
+;; - j313-enqueue-dsq and j313-cpuperf-scaled match production j313_route.h 100%
+;;   (differentially checked against GCC-compiled route_export.c across 21,216 vectors
+;;   covering all caps 1..255 and asymmetric e_cap != p_cap).
+;; - j313-select-cpu models the pure placement-hint policy of ops.select_cpu, NOT
+;;   ops.dispatch (where j313_sched.bpf.c enforces affinity and CLS_BATCH_BG P-core
+;;   isolation at dispatch time). Its :respects-affinity postcondition is stricter than
+;;   the kernel ops.select_cpu contract (core select_task_rq() fixes disallowed hints via
+;;   select_fallback_rq()), and the single-CPU branch is unreachable from select_task_rq().
 
 (defn ^:total ^i32 first-e-cpu [^u64 m]
   {:ensures {:range (and (>= % -1i32) (< % 4i32))}}
@@ -33,22 +43,36 @@
         (if (= cls 4u32) 5u32
           4u32)))))
 
+;; Matches desktop/build/j313-sched/src/j313_route.h:101-106,145-155 exactly:
+;; when 0 < cap < 1024, top = cap (even if cap < 256); want = max(256, util + (util >> 2));
+;; returns min(want, top).
 (defn ^:total ^u32 j313-cpuperf-scaled [^u32 is-p ^u32 cls ^u32 e-cap ^u32 p-cap ^u32 util]
-  {:ensures {:bounded (and (>= % 256u32) (<= % 1024u32))
+  {:ensures {:upper-bounded (<= % 1024u32)
+             :positive (>= % 1u32)
+             :floor-above-min-cap (if (and (or (= e-cap 0u32) (>= e-cap 256u32))
+                                           (or (= p-cap 0u32) (>= p-cap 256u32)))
+                                    (>= % 256u32)
+                                    true)
+             :respects-p-cap (if (and (not= is-p 0u32) (>= cls 3u32)
+                                      (not= p-cap 0u32) (< p-cap 1024u32))
+                               (<= % p-cap)
+                               true)
+             :respects-e-cap (if (and (= is-p 0u32) (= cls 4u32)
+                                      (not= e-cap 0u32) (< e-cap 1024u32))
+                               (<= % e-cap)
+                               true)
              :latency-uncapped (if (<= cls 2u32) (= % 1024u32) true)}}
   (let [cap (if (not= is-p 0u32)
               (if (>= cls 3u32) p-cap 0u32)
               (if (= cls 4u32) e-cap 0u32))
-        top (if (and (not= cap 0u32) (< cap 1024u32))
-              (if (< cap 256u32) 256u32 cap)
-              1024u32)]
+        top (if (and (not= cap 0u32) (< cap 1024u32)) cap 1024u32)]
     (if (<= cls 2u32)
       top
       (let [u (if (> util 1024u32) 1024u32 util)
             ;; 25% schedutil headroom: util + (util >> 2)
             req (+ u (shr u 2u32))
             clamped-lo (if (< req 256u32) 256u32 req)]
-        (if (> clamped-lo top) top clamped-lo)))))
+        (if (< clamped-lo top) clamped-lo top)))))
 
 (defn ^:total ^i32 j313-select-cpu [^u32 cls ^u32 policy-bits ^u32 prev-cpu ^u64 idle-mask ^u64 allowed-mask]
   {:requires [(< prev-cpu 8u32)
@@ -69,7 +93,7 @@
         prev-bit (shl 1u64 (as u64 prev-cpu))
         prev-allowed (not= (bit-and allowed prev-bit) 0u64)
         prev-idle (not= (bit-and idle-allowed prev-bit) 0u64)
-        ;; Single-CPU pinned fast path: allowed has exactly one bit set
+        ;; Single-CPU pinned fast path (note: kernel select_task_rq skips select_cpu when nr_cpus_allowed==1)
         single-cpu (= (bit-and allowed (-% allowed 1u64)) 0u64)]
     (if single-cpu
       (first-any-cpu allowed)

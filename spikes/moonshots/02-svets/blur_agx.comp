@@ -1,11 +1,18 @@
 #version 450
-// SVETS Prototype D2 — Apple AGX SPIR-V 1.5 Compute Shader (Dual Kawase Glass Blur).
-// Replaces segel's GLSL ES 1.00 fragment shaders (projects/segel/src/render/glass.malm
-// down_frag/up_frag) with an AGX-native compute kernel using:
-//   - 16x16 workgroup = 256 invocations = 8 Apple AGX 32-wide SIMD-groups
-//   - 18x18 fp16 shared threadgroup memory tile (Apple Silicon on-chip tile memory),
-//     reducing global texture reads from 5.0/px to 1.27/px (3.95x bandwidth savings)
-//   - Explicit float16 arithmetic (2x ALU throughput on Apple AGX G13G)
+// SVETS Prototype D2 (Post-Audit Note) — Hand-written GLSL 450 Compute Shader
+// compiled via glslangValidator -> SPIR-V 1.5 and validated with spirv-val.
+//
+// HONEST SCOPE NOTES (audit finding F6):
+//   - Hand-written GLSL, NOT SVETS-emitted from Malm.
+//   - Implements a same-resolution 5-point stencil (u_mode == 0) and 9-tap /16
+//     tent filter (u_mode == 1) on an 18x18 fp16 workgroup tile (u_offset unused).
+//     This is NOT semantically equivalent to segel's projects/segel/src/render/glass.malm
+//     (which uses a 2x bilinear downsample in down_frag and an 8-tap /12 dual-Kawase
+//     kernel in up_frag).
+//   - segel currently renders via EGL/GLES (projects/segel/src/native/egl_gles.zig),
+//     not Vulkan; running Vulkan SPIR-V in segel requires a Vulkan renderer or interop
+//     (or targeting GLES 3.1 compute via glsl.clj instead).
+//   - Never executed on Honeykrisp / Apple AGX hardware in this spike.
 
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 

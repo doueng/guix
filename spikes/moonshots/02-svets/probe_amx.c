@@ -256,6 +256,12 @@ static void bench_neon_with_pmu(int cpu, const char *core_name, const char *pmu_
         B[i] = (float)(((i * 7) % 13) - 6) * 0.125f;
     }
 
+    uint32_t max_khz = 0;
+    char freq_path[256];
+    snprintf(freq_path, sizeof(freq_path), "/sys/devices/system/cpu/cpu%d/cpufreq/cpuinfo_max_freq", cpu);
+    int have_max_freq = (read_sysfs_u32(freq_path, &max_khz) == 0 && max_khz > 0);
+    double max_ghz = have_max_freq ? ((double)max_khz / 1e6) : 0.0;
+
     uint32_t pmu_type = PERF_TYPE_HARDWARE;
     char type_path[256];
     snprintf(type_path, sizeof(type_path), "/sys/bus/event_source/devices/%s/type", pmu_sysfs);
@@ -286,8 +292,9 @@ static void bench_neon_with_pmu(int cpu, const char *core_name, const char *pmu_
     double gflops = (flops_per_iter * ITERS) / (secs * 1e9);
     double ipc = (cyc > 0) ? ((double)ins / (double)cyc) : 0.0;
     double ghz = (cyc > 0) ? ((double)cyc / (secs * 1e9)) : 0.0;
-    printf("  [CPU %d %s] NEON fp32 64x64 (%d iters): %.2f GFLOP/s (%.2f us/matmul) | PMU: %s cyc=%llu ins=%llu IPC=%.2f eff_GHz=%.2f (chk=%.2f)\n",
-           cpu, core_name, ITERS, gflops, (secs * 1e6) / ITERS,
+    double peak_gflops = (cyc > 0 && max_ghz > 0.0) ? ((flops_per_iter * ITERS) * max_ghz / (double)cyc) : 0.0;
+    printf("  [CPU %d %s] NEON fp32 64x64 (%d iters): %.2f GFLOP/s burst (%.2f us/matmul, implied@%.3fGHz=%.2f GFLOP/s) | PMU: %s cyc=%llu ins=%llu IPC=%.2f eff_GHz=%.2f (chk=%.2f)\n",
+           cpu, core_name, ITERS, gflops, (secs * 1e6) / ITERS, max_ghz, peak_gflops,
            (fd_cyc >= 0 && fd_ins >= 0) ? "OK" : "UNAVAIL",
            (unsigned long long)cyc, (unsigned long long)ins, ipc, ghz, C[0] + C[4095]);
 
@@ -312,9 +319,11 @@ static void bench_neon_with_pmu(int cpu, const char *core_name, const char *pmu_
     secs = (double)(t1 - t0) * 1e-9;
     gflops = (flops_per_iter * ITERS) / (secs * 1e9);
     ipc = (cyc > 0) ? ((double)ins / (double)cyc) : 0.0;
-    printf("  [CPU %d %s] NEON fp16 64x64 (%d iters): %.2f GFLOP/s (%.2f us/matmul) | PMU: cyc=%llu ins=%llu IPC=%.2f (chk=%.2f)\n",
-           cpu, core_name, ITERS, gflops, (secs * 1e6) / ITERS,
-           (unsigned long long)cyc, (unsigned long long)ins, ipc, (float)Ch[0] + (float)Ch[4095]);
+    ghz = (cyc > 0) ? ((double)cyc / (secs * 1e9)) : 0.0;
+    peak_gflops = (cyc > 0 && max_ghz > 0.0) ? ((flops_per_iter * ITERS) * max_ghz / (double)cyc) : 0.0;
+    printf("  [CPU %d %s] NEON fp16 64x64 (%d iters): %.2f GFLOP/s burst (%.2f us/matmul, implied@%.3fGHz=%.2f GFLOP/s) | PMU: cyc=%llu ins=%llu IPC=%.2f eff_GHz=%.2f (chk=%.2f)\n",
+           cpu, core_name, ITERS, gflops, (secs * 1e6) / ITERS, max_ghz, peak_gflops,
+           (unsigned long long)cyc, (unsigned long long)ins, ipc, ghz, (float)Ch[0] + (float)Ch[4095]);
 #endif
     if (fd_cyc >= 0) close(fd_cyc);
     if (fd_ins >= 0) close(fd_ins);
@@ -369,7 +378,7 @@ int main(void) {
         }
     } else {
         printf("\n  [FINDING] AMX instructions trap with SIGILL on linux 7.3.7-asahi-touchid.\n");
-        printf("  Apple M1 EL0 AMX requires kernel enablement of IMP_APL_ACTLR_EL1 / AMX_EL0\n");
+        printf("  Apple M1 EL0 AMX requires kernel enablement (AMX_CTL_EL1/EL2 per m1n1)\n");
         printf("  plus per-task 5 KiB AMX register-file context switch (X/Y/Z registers).\n");
     }
 

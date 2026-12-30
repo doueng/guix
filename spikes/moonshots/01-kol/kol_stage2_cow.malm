@@ -1,11 +1,16 @@
-;; KÖL (Keel) Z3-Verified ARMv8-A 16 KB Stage-2 CoW Descriptor Core (Malm)
+;; KÖL (Keel) Z3-Verified ARMv8-A 16 KB Stage-2 CoW Single-Entry Core (Malm)
 ;;
-;; Proves with Z3 SMT solver:
+;; Scope note: Models one Stage-2 L3 descriptor entry (frame, refcount, s2ap)
+;; and its single-entry CoW transitions (NOT multi-timeline page tables, TLB
+;; invalidation, or DMA). Proves via Z3 SMT solver (`malm verify --fail-on-unknown`):
 ;;  1. Apple M1 36-bit PA frame bounds (0 .. 4,194,303 frames of 16 KB = 64 GiB)
 ;;  2. S2AP permission exclusivity: writable (S2AP = 3 = 0b11) => refcount == 1
 ;;  3. CoW fork demotion preserves physical frame, bumps refcount, enforces RO (S2AP = 1)
-;;  4. CoW fault handler (in-place upgrade when refcount==1; copy+remap when refcount>1)
-;;     always produces a valid writable exclusive mapping with exact refcount conservation.
+;;  4. CoW fault handler models BOTH the new writable entry AND old-frame refcount
+;;     decrement (exact refcount conservation: old-refcount + new-refcount == e.refcount
+;;     on CoW copy; unchanged refcount == 1 on in-place upgrade)
+;;  5. Level-3 Stage-2 PTE bitfield encoding: valid 0b11, MemAttr=0b1111 (Normal WB),
+;;     S2AP, SH=0b11 (Inner Shareable), AF=1, 22-bit output frame PA, reserved bits 0.
 
 (defmacro implies [a b]
   (list 'or (list 'not a) b))
@@ -16,6 +21,14 @@
                (<= refcount 65535)
                (or (= s2ap 1) (= s2ap 3))
                (implies (= s2ap 3) (= refcount 1))]})
+
+;; Result of a Stage-2 CoW permission fault: captures BOTH the updated mapping
+;; and the post-fault refcount of the original frame so conservation is explicit.
+(defstruct CowFaultOutcome [^S2Entry mapped ^u64 old-frame ^u32 old-refcount ^u32 copied]
+  {:invariant [(< old-frame 4194304)
+               (>= old-refcount 1)
+               (<= old-refcount 65535)
+               (or (= copied 0) (= copied 1))]})
 
 ;; Fork a Stage-2 entry: demote to Read-Only (S2AP=1) and increment refcount.
 (defn ^S2Entry cow-fork [^S2Entry e]
@@ -28,39 +41,69 @@
   (S2Entry (. e :frame) (+ (. e :refcount) 1) 1))
 
 ;; Stage-2 Permission Fault handler on guest store:
-;;  - If refcount == 1: upgrade existing frame in-place to RW (S2AP=3), 0 bytes copied.
-;;  - If refcount > 1:  switch to freshly allocated exclusive frame (refcount=1, S2AP=3).
-(defn ^S2Entry cow-write-fault [^S2Entry e ^u64 fresh-frame]
+;;  - If refcount == 1: upgrade existing frame in-place to RW (S2AP=3), 0 bytes copied,
+;;    old-refcount remains 1.
+;;  - If refcount > 1:  allocate exclusive fresh frame (refcount=1, S2AP=3) and
+;;    explicitly decrement old-frame refcount by 1 (conserving total references).
+(defn ^CowFaultOutcome cow-write-fault [^S2Entry e ^u64 fresh-frame]
   {:requires [(= (. e :s2ap) 1)
               (< fresh-frame 4194304)
               (not (= fresh-frame (. e :frame)))]
-   :ensures [(= (. % :s2ap) 3)
-             (= (. % :refcount) 1)
-             (implies (= (. e :refcount) 1) (= (. % :frame) (. e :frame)))
-             (implies (> (. e :refcount) 1) (= (. % :frame) fresh-frame))]
+   :ensures [(= (. (. % :mapped) :s2ap) 3)
+             (= (. (. % :mapped) :refcount) 1)
+             (= (. % :old-frame) (. e :frame))
+             (implies (= (. e :refcount) 1)
+                      (and (= (. % :copied) 0)
+                           (= (. (. % :mapped) :frame) (. e :frame))
+                           (= (. % :old-refcount) 1)))
+             (implies (> (. e :refcount) 1)
+                      (and (= (. % :copied) 1)
+                           (= (. (. % :mapped) :frame) fresh-frame)
+                           (= (. % :old-refcount) (- (. e :refcount) 1))
+                           (= (+ (. % :old-refcount) (. (. % :mapped) :refcount))
+                              (. e :refcount))))]
    :reach [(= (. e :refcount) 1)
            (> (. e :refcount) 1)]}
   (if (= (. e :refcount) 1)
-    (S2Entry (. e :frame) 1 3)
-    (S2Entry fresh-frame 1 3)))
+    (CowFaultOutcome (S2Entry (. e :frame) 1 3) (. e :frame) 1 0)
+    (CowFaultOutcome (S2Entry fresh-frame 1 3) (. e :frame) (- (. e :refcount) 1) 1)))
 
-;; Encode ARMv8-A 16 KB Level-3 Stage-2 page descriptor:
-;;   bits [35:14] = output frame PA (frame << 14)
-;;   bits [7:6]   = S2AP (1=RO, 3=RW)
-;;   bits [1:0]   = 0b11 (L3 page descriptor valid)
-;;   bit  10      = AF=1 (Access Flag pre-set to avoid AF faults)
+;; Encode ARMv8-A 16 KB Level-3 Stage-2 page descriptor for Normal guest RAM:
+;;   bits [63:36] = 0       (upper attrs / reserved clear)
+;;   bits [35:14] = frame   (output PA >> 14, 22-bit frame index for 36-bit PA)
+;;   bits [13:11] = 0       (reserved / Contiguous=0)
+;;   bit  10      = 1       (AF=1: Access Flag pre-set to avoid AF faults; 1024 = 0x400)
+;;   bits [9:8]   = 0b11    (SH=3: Inner Shareable; 768 = 0x300)
+;;   bits [7:6]   = s2ap    (S2AP: 1=RO, 3=RW)
+;;   bits [5:2]   = 0b1111  (MemAttr=15: Normal Outer/Inner WB-RA-WA; 60 = 0x3c)
+;;   bits [1:0]   = 0b11    (L3 valid page descriptor; 3 = 0x03)
+;; Fixed lower mask = 0x400 | 0x300 | 0x03c | 0x003 = 0x73f = 1855.
 (defn ^u64 encode-s2-l3-pte [^S2Entry e]
   {:ensures [(= (bit-and % 3) 3)
+             (= (bit-and (shr % 2) 15) 15)
              (= (bit-and (shr % 6) 3) (as u64 (. e :s2ap)))
-             (= (bit-and (shr % 14) 4194303) (. e :frame))]}
+             (= (bit-and (shr % 8) 3) 3)
+             (= (bit-and (shr % 10) 1) 1)
+             (= (bit-and (shr % 11) 7) 0)
+             (= (bit-and (shr % 14) 4194303) (. e :frame))
+             (= (shr % 36) 0)]}
   (bit-or (shl (. e :frame) 14)
-          (bit-or 1024
-                  (bit-or (shl (as u64 (. e :s2ap)) 6) 3))))
+          (bit-or 1855
+                  (shl (as u64 (. e :s2ap)) 6))))
 
-;; Smoke test main returning encoded RW frame number (42) after fork + write fault.
+;; Smoke test main exercising fork -> CoW copy (old rc 2->1) and in-place upgrade
+;; (old rc 1->1), returning verified RW frame number (42) decoded from encoded PTE.
 (defn ^i64 main []
   (let [e0 (S2Entry 7 1 3)
         e1 (cow-fork e0)
-        e2 (cow-write-fault e1 42)
-        pte (encode-s2-l3-pte e2)]
-    (as i64 (bit-and (shr pte 14) 4194303))))
+        out-copy (cow-write-fault e1 42)
+        ro-solo (S2Entry (. out-copy :old-frame) (. out-copy :old-refcount) 1)
+        out-upg (cow-write-fault ro-solo 99)
+        pte-copy (encode-s2-l3-pte (. out-copy :mapped))
+        pte-upg (encode-s2-l3-pte (. out-upg :mapped))]
+    (if (and (= (bit-and (shr pte-upg 14) 4194303) 7)
+             (= (bit-and (shr pte-copy 2) 15) 15)
+             (= (bit-and (shr pte-copy 8) 3) 3)
+             (= (bit-and (shr pte-copy 10) 1) 1))
+      (as i64 (bit-and (shr pte-copy 14) 4194303))
+      -1)))

@@ -93,45 +93,111 @@ pub const SchedDecision = extern struct {
 };
 pub const CellTable = [8]CellSlot;
 fn m_sched_policy_id_1() u32 {
-    return rt(u32, 2);
-}
-fn m_sched_init_2(s_11: *SchedState) void {
-    defer { if (comptime safe_mode) { mdeep(s_11); } }
-    _ = blk1: { _ = blk2: { { var i_14: usize = rt(usize, 0); _ = &i_14; if (comptime safe_mode) { if (!((i_14 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd15: usize = if (comptime safe_mode) (rt(usize, 8) - i_14) else 0; _ = &_bd15; if (comptime safe_mode) { if (mneg(_bd15)) @panic("loop bound exceeded"); } lp15: while (true) { if ((i_14 < rt(usize, 8))) { { const iblk3_1: usize = i_14; const vblk3: CellSlot = check_CellSlot(CellSlot{ .id = rt(u32, 0), .state = rt(u8, 0), .priority = rt(u8, 0), .core_class = rt(u8, 0), .pad0 = rt(u8, 0), .caps = rt(u32, 0), .ticks = rt(u32, 0), .vruntime = rt(u64, 0) }); if (comptime safe_mode) { if (mneg(iblk3_1) or iblk3_1 >= 8) @panic("index out of bounds"); } s_11.*.cells[@as(usize, @intCast(iblk3_1))] = vblk3; } { const t15_0 = (i_14 + rt(usize, 1)); i_14 = t15_0; if (comptime safe_mode) { if (!((i_14 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb15 = (rt(usize, 8) - i_14); if (mneg(_nb15) or _nb15 >= _bd15) @panic("loop bound exceeded"); _bd15 = _nb15; } continue :lp15; } } else { break :blk2 rt(bool, false); } } } }; { const vblk4: usize = rt(usize, 0); s_11.*.count = vblk4; } { const vblk5: usize = rt(usize, 0); s_11.*.current = vblk5; } { const vblk6: u64 = rt(u64, 0); s_11.*.total_ticks = vblk6; } { const vblk7: u64 = rt(u64, 0); s_11.*.switches = vblk7; } { const vblk8: u32 = rt(u32, 0); s_11.*.generation = vblk8; } { const vblk9: u32 = rt(u32, 2); s_11.*.policy_id = vblk9; } { const vblk10: u32 = rt(u32, 0); s_11.*.dropped_ticks = vblk10; } break :blk1 blk11: { const vblk11: u32 = rt(u32, 0); s_11.*.pad0 = vblk11; break :blk11 vblk11; }; };
-}
-fn m_sched_register_3(s_16: *SchedState, id_17: u32, priority_18: u8, core_class_19: u8, caps_20: u32) u8 {
-    defer { if (comptime safe_mode) { mdeep(s_16); } }
-    if ((((s_16.*).count >= rt(usize, 8)) or ((priority_18 > rt(u8, 15)) or (core_class_19 > rt(u8, 1))))) { return rt(u8, 0); } else { { const idx_23: usize = (s_16.*).count; const init_state_24: u8 = (if (((caps_20 & rt(u32, 1)) != rt(u32, 0))) rt(u8, 1) else rt(u8, 3)); { const iblk12_1: usize = idx_23; const vblk12: CellSlot = check_CellSlot(CellSlot{ .id = id_17, .state = init_state_24, .priority = priority_18, .core_class = core_class_19, .pad0 = rt(u8, 0), .caps = caps_20, .ticks = rt(u32, 0), .vruntime = rt(u64, 0) }); if (comptime safe_mode) { if (mneg(iblk12_1) or iblk12_1 >= 8) @panic("index out of bounds"); } s_16.*.cells[@as(usize, @intCast(iblk12_1))] = vblk12; } { const vblk13: usize = (idx_23 + rt(usize, 1)); s_16.*.count = vblk13; } return rt(u8, 1); } }
-}
-fn m_sched_validate_4(s_25: *const SchedState) u8 {
-    if ((((s_25.*).count > rt(usize, 8)) or (((s_25.*).current >= rt(usize, 8)) or ((s_25.*).dropped_ticks != rt(u32, 0))))) { return rt(u8, 0); } else { { var i_27: usize = rt(usize, 0); _ = &i_27; if (comptime safe_mode) { if (!((i_27 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd28: usize = if (comptime safe_mode) (rt(usize, 8) - i_27) else 0; _ = &_bd28; if (comptime safe_mode) { if (mneg(_bd28)) @panic("loop bound exceeded"); } lp28: while (true) { if ((i_27 < (s_25.*).count)) { { const c_29: CellSlot = maget(&((s_25.*).cells), i_27); if ((((c_29).state > rt(u8, 3)) or (((c_29).priority > rt(u8, 15)) or ((c_29).core_class > rt(u8, 1))))) { return rt(u8, 0); } else { { const t28_0 = (i_27 + rt(usize, 1)); i_27 = t28_0; if (comptime safe_mode) { if (!((i_27 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb28 = (rt(usize, 8) - i_27); if (mneg(_nb28) or _nb28 >= _bd28) @panic("loop bound exceeded"); _bd28 = _nb28; } continue :lp28; } } } } else { return rt(u8, 1); } } } }
-}
-fn m_sched_checksum_5(s_30: *const SchedState) u64 {
-    { var acc_32: u64 = ((s_30.*).total_ticks ^ (mshl((s_30.*).switches, rt(u64, 1)) ^ @as(u64, @intCast((s_30.*).count)))); _ = &acc_32; { var i_33: usize = rt(usize, 0); _ = &i_33; if (comptime safe_mode) { if (!((i_33 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd34: usize = if (comptime safe_mode) (rt(usize, 8) - i_33) else 0; _ = &_bd34; if (comptime safe_mode) { if (mneg(_bd34)) @panic("loop bound exceeded"); } lp34: while (true) { if ((i_33 < (s_30.*).count)) { { const c_35: CellSlot = maget(&((s_30.*).cells), i_33); const mix_36: u64 = (@as(u64, @intCast((c_35).id)) ^ (mshl(@as(u64, @intCast((c_35).caps)), rt(u64, 16)) ^ (mshl(@as(u64, @intCast((c_35).ticks)), rt(u64, 32)) ^ (c_35).vruntime))); { const vblk14: u64 = (mshl((acc_32 & rt(u64, 4611686018427387903)), rt(u64, 1)) ^ mix_36); acc_32 = vblk14; } { const t34_0 = (i_33 + rt(usize, 1)); i_33 = t34_0; if (comptime safe_mode) { if (!((i_33 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb34 = (rt(usize, 8) - i_33); if (mneg(_nb34) or _nb34 >= _bd34) @panic("loop bound exceeded"); _bd34 = _nb34; } continue :lp34; } } } else { return acc_32; } } } }
-}
-fn m_is_runnable_6(c_37: CellSlot) bool {
-    return ((((c_37).state == rt(u8, 1)) or ((c_37).state == rt(u8, 2))) and (((c_37).caps & rt(u32, 1)) != rt(u32, 0)));
-}
-fn m_weighted_cost_7(priority_39: u8, core_class_40: u8) u64 {
+    const ret_11: u32 = blk1: { break :blk1 rt(u32, 2); };
     if (comptime safe_mode) {
-        if (!((priority_39 <= rt(u8, 15)))) @panic("precondition failed");
-        if (!((core_class_40 <= rt(u8, 1)))) @panic("precondition failed");
+        if (!((ret_11 == rt(u32, 2)))) @panic("postcondition failed");
     }
-    { const inv_prio_42: u64 = @as(u64, @intCast((rt(u8, 16) - priority_39))); const base_43: u64 = (inv_prio_42 * rt(u64, 10)); const ecore_bonus_44: u64 = (if ((core_class_40 == rt(u8, 0))) rt(u64, 0) else rt(u64, 10)); return (base_43 + ecore_bonus_44); }
+    return ret_11;
 }
-fn m_cell_beats_8(cand_45: CellSlot, best_46: CellSlot) bool {
-    if (((cand_45).vruntime < (best_46).vruntime)) { return rt(bool, true); } else { if (((cand_45).vruntime > (best_46).vruntime)) { return rt(bool, false); } else { if (((cand_45).priority > (best_46).priority)) { return rt(bool, true); } else { if (((cand_45).priority < (best_46).priority)) { return rt(bool, false); } else { return ((cand_45).core_class < (best_46).core_class); } } } }
+fn m_sched_init_2(s_12: *SchedState) void {
+    defer { if (comptime safe_mode) { mdeep(s_12); } }
+    _ = blk2: { _ = blk3: { { var i_15: usize = rt(usize, 0); _ = &i_15; if (comptime safe_mode) { if (!((i_15 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd16: usize = if (comptime safe_mode) (rt(usize, 8) - i_15) else 0; _ = &_bd16; if (comptime safe_mode) { if (mneg(_bd16)) @panic("loop bound exceeded"); } lp16: while (true) { if ((i_15 < rt(usize, 8))) { { const iblk4_1: usize = i_15; const vblk4: CellSlot = check_CellSlot(CellSlot{ .id = rt(u32, 0), .state = rt(u8, 0), .priority = rt(u8, 0), .core_class = rt(u8, 0), .pad0 = rt(u8, 0), .caps = rt(u32, 0), .ticks = rt(u32, 0), .vruntime = rt(u64, 0) }); if (comptime safe_mode) { if (mneg(iblk4_1) or iblk4_1 >= 8) @panic("index out of bounds"); } s_12.*.cells[@as(usize, @intCast(iblk4_1))] = vblk4; } { const t16_0 = (i_15 + rt(usize, 1)); i_15 = t16_0; if (comptime safe_mode) { if (!((i_15 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb16 = (rt(usize, 8) - i_15); if (mneg(_nb16) or _nb16 >= _bd16) @panic("loop bound exceeded"); _bd16 = _nb16; } continue :lp16; } } else { break :blk3 rt(bool, false); } } } }; { const vblk5: usize = rt(usize, 0); s_12.*.count = vblk5; } { const vblk6: usize = rt(usize, 0); s_12.*.current = vblk6; } { const vblk7: u64 = rt(u64, 0); s_12.*.total_ticks = vblk7; } { const vblk8: u64 = rt(u64, 0); s_12.*.switches = vblk8; } { const vblk9: u32 = rt(u32, 0); s_12.*.generation = vblk9; } { const vblk10: u32 = rt(u32, 2); s_12.*.policy_id = vblk10; } { const vblk11: u32 = rt(u32, 0); s_12.*.dropped_ticks = vblk11; } break :blk2 blk12: { const vblk12: u32 = rt(u32, 0); s_12.*.pad0 = vblk12; break :blk12 vblk12; }; };
+    if (comptime safe_mode) {
+        if (!(((s_12.*).count == rt(usize, 0)))) @panic("postcondition failed");
+        if (!(((s_12.*).current == rt(usize, 0)))) @panic("postcondition failed");
+        if (!(((s_12.*).total_ticks == rt(u64, 0)))) @panic("postcondition failed");
+        if (!(((s_12.*).switches == rt(u64, 0)))) @panic("postcondition failed");
+        if (!(((s_12.*).generation == rt(u32, 0)))) @panic("postcondition failed");
+        if (!(((s_12.*).policy_id == rt(u32, 2)))) @panic("postcondition failed");
+        if (!(((s_12.*).dropped_ticks == rt(u32, 0)))) @panic("postcondition failed");
+    }
 }
-fn m_sched_tick_9(s_48: *SchedState) SchedDecision {
-    defer { if (comptime safe_mode) { mdeep(s_48); } }
-    { const vblk15: u32 = rt(u32, 2); s_48.*.policy_id = vblk15; } { const n_51: usize = (s_48.*).count; if ((n_51 == rt(usize, 0))) { return SchedDecision{ .selected_id = rt(u32, 0), .prev_id = rt(u32, 0), .switched = rt(u8, 0), .ok = rt(u8, 0), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } else { { const cur_52: usize = (if (((s_48.*).current < n_51)) (s_48.*).current else rt(usize, 0)); const prev_id_53: u32 = (maget(&((s_48.*).cells), cur_52)).id; const found_54: usize = blk16: { { var best_idx_55: usize = rt(usize, 8); _ = &best_idx_55; { var i_56: usize = rt(usize, 0); _ = &i_56; if (comptime safe_mode) { if (!((i_56 <= n_51))) @panic("loop invariant failed"); if (!(((best_idx_55 == rt(usize, 8)) or (best_idx_55 < n_51)))) @panic("loop invariant failed"); } var _bd57: usize = if (comptime safe_mode) (n_51 - i_56) else 0; _ = &_bd57; if (comptime safe_mode) { if (mneg(_bd57)) @panic("loop bound exceeded"); } lp57: while (true) { if ((i_56 < n_51)) { { const c_58: CellSlot = maget(&((s_48.*).cells), i_56); _ = (if (m_is_runnable_6(mchk(c_58))) (if ((best_idx_55 == rt(usize, 8))) blk17: { const vblk17: usize = i_56; best_idx_55 = vblk17; break :blk17 vblk17; } else (if (m_cell_beats_8(mchk(c_58), mchk(maget(&((s_48.*).cells), best_idx_55)))) blk18: { const vblk18: usize = i_56; best_idx_55 = vblk18; break :blk18 vblk18; } else best_idx_55)) else best_idx_55); { const t57_0 = (i_56 + rt(usize, 1)); i_56 = t57_0; if (comptime safe_mode) { if (!((i_56 <= n_51))) @panic("loop invariant failed"); if (!(((best_idx_55 == rt(usize, 8)) or (best_idx_55 < n_51)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb57 = (n_51 - i_56); if (mneg(_nb57) or _nb57 >= _bd57) @panic("loop bound exceeded"); _bd57 = _nb57; } continue :lp57; } } } else { break :blk16 best_idx_55; } } } } }; if ((found_54 >= n_51)) { return SchedDecision{ .selected_id = rt(u32, 0), .prev_id = prev_id_53, .switched = rt(u8, 0), .ok = rt(u8, 0), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } else { _ = blk19: { { var prev_cell_59: CellSlot = maget(&((s_48.*).cells), cur_52); _ = &prev_cell_59; if (((prev_cell_59).state == rt(u8, 2))) { { const vblk20: u8 = rt(u8, 1); prev_cell_59.state = vblk20; } { const iblk21_1: usize = cur_52; const vblk21: CellSlot = prev_cell_59; if (comptime safe_mode) { if (mneg(iblk21_1) or iblk21_1 >= 8) @panic("index out of bounds"); } s_48.*.cells[@as(usize, @intCast(iblk21_1))] = vblk21; } break :blk19 rt(u8, 0); } else { break :blk19 rt(u8, 0); } } }; { var next_cell_60: CellSlot = maget(&((s_48.*).cells), found_54); _ = &next_cell_60; { const vblk22: u8 = rt(u8, 2); next_cell_60.state = vblk22; } _ = (if (((next_cell_60).ticks < rt(u32, 4294967295))) blk23: { const vblk23: u32 = ((next_cell_60).ticks + rt(u32, 1)); next_cell_60.ticks = vblk23; break :blk23 vblk23; } else (next_cell_60).ticks); _ = blk24: { { const cost_61: u64 = m_weighted_cost_7((next_cell_60).priority, (next_cell_60).core_class); if (((next_cell_60).vruntime < rt(u64, 18446744073709550000))) { break :blk24 blk25: { const vblk25: u64 = ((next_cell_60).vruntime + cost_61); next_cell_60.vruntime = vblk25; break :blk25 vblk25; }; } else { break :blk24 (next_cell_60).vruntime; } } }; { const iblk26_1: usize = found_54; const vblk26: CellSlot = next_cell_60; if (comptime safe_mode) { if (mneg(iblk26_1) or iblk26_1 >= 8) @panic("index out of bounds"); } s_48.*.cells[@as(usize, @intCast(iblk26_1))] = vblk26; } { const did_switch_62: u8 = (if ((found_54 != cur_52)) rt(u8, 1) else rt(u8, 0)); { const vblk27: usize = found_54; s_48.*.current = vblk27; } _ = (if (((s_48.*).total_ticks < rt(u64, 18446744073709550000))) blk28: { const vblk28: u64 = ((s_48.*).total_ticks + rt(u64, 1)); s_48.*.total_ticks = vblk28; break :blk28 vblk28; } else (s_48.*).total_ticks); _ = (if (((did_switch_62 == rt(u8, 1)) and ((s_48.*).switches < rt(u64, 18446744073709550000)))) blk29: { const vblk29: u64 = ((s_48.*).switches + rt(u64, 1)); s_48.*.switches = vblk29; break :blk29 vblk29; } else (s_48.*).switches); return SchedDecision{ .selected_id = (next_cell_60).id, .prev_id = prev_id_53, .switched = did_switch_62, .ok = rt(u8, 1), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } } } } } }
+fn m_sched_register_3(s_17: *SchedState, id_18: u32, priority_19: u8, core_class_20: u8, caps_21: u32) u8 {
+    const old_s_23: SchedState = if (comptime safe_mode) s_17.* else undefined; _ = &old_s_23;
+    defer { if (comptime safe_mode) { mdeep(s_17); } }
+    const ret_22: u8 = blk13: { if ((((s_17.*).count >= rt(usize, 8)) or ((priority_19 > rt(u8, 15)) or (core_class_20 > rt(u8, 1))))) { break :blk13 rt(u8, 0); } else { { const idx_24: usize = (s_17.*).count; const init_state_25: u8 = (if (((caps_21 & rt(u32, 1)) != rt(u32, 0))) rt(u8, 1) else rt(u8, 3)); { const iblk14_1: usize = idx_24; const vblk14: CellSlot = check_CellSlot(CellSlot{ .id = id_18, .state = init_state_25, .priority = priority_19, .core_class = core_class_20, .pad0 = rt(u8, 0), .caps = caps_21, .ticks = rt(u32, 0), .vruntime = rt(u64, 0) }); if (comptime safe_mode) { if (mneg(iblk14_1) or iblk14_1 >= 8) @panic("index out of bounds"); } s_17.*.cells[@as(usize, @intCast(iblk14_1))] = vblk14; } { const vblk15: usize = (idx_24 + rt(usize, 1)); s_17.*.count = vblk15; } break :blk13 rt(u8, 1); } } };
+    if (comptime safe_mode) {
+        if (!(((ret_22 == rt(u8, 0)) or (ret_22 == rt(u8, 1))))) @panic("postcondition failed");
+        if (!(((ret_22 == rt(u8, 0)) or ((s_17.*).count == ((old_s_23).count + rt(usize, 1)))))) @panic("postcondition failed");
+        if (!(((ret_22 == rt(u8, 1)) or ((s_17.*).count == (old_s_23).count)))) @panic("postcondition failed");
+        if (!(((ret_22 == rt(u8, 0)) or (if (((caps_21 & rt(u32, 1)) != rt(u32, 0))) ((maget(&((s_17.*).cells), (old_s_23).count)).state == rt(u8, 1)) else ((maget(&((s_17.*).cells), (old_s_23).count)).state == rt(u8, 3)))))) @panic("postcondition failed");
+    }
+    return ret_22;
+}
+fn m_sched_validate_4(s_26: *const SchedState) u8 {
+    const ret_27: u8 = blk16: { if ((((s_26.*).count > rt(usize, 8)) or (((s_26.*).current >= rt(usize, 8)) or ((s_26.*).dropped_ticks != rt(u32, 0))))) { break :blk16 rt(u8, 0); } else { { var i_28: usize = rt(usize, 0); _ = &i_28; if (comptime safe_mode) { if (!((i_28 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd29: usize = if (comptime safe_mode) (rt(usize, 8) - i_28) else 0; _ = &_bd29; if (comptime safe_mode) { if (mneg(_bd29)) @panic("loop bound exceeded"); } lp29: while (true) { if ((i_28 < (s_26.*).count)) { { const c_30: CellSlot = maget(&((s_26.*).cells), i_28); if ((((c_30).state > rt(u8, 3)) or (((c_30).priority > rt(u8, 15)) or ((c_30).core_class > rt(u8, 1))))) { break :blk16 rt(u8, 0); } else { { const t29_0 = (i_28 + rt(usize, 1)); i_28 = t29_0; if (comptime safe_mode) { if (!((i_28 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb29 = (rt(usize, 8) - i_28); if (mneg(_nb29) or _nb29 >= _bd29) @panic("loop bound exceeded"); _bd29 = _nb29; } continue :lp29; } } } } else { break :blk16 rt(u8, 1); } } } } };
+    if (comptime safe_mode) {
+        if (!(((ret_27 == rt(u8, 0)) or (ret_27 == rt(u8, 1))))) @panic("postcondition failed");
+    }
+    return ret_27;
+}
+fn m_sched_checksum_5(s_31: *const SchedState) u64 {
+    { var acc_33: u64 = ((s_31.*).total_ticks ^ (mshl((s_31.*).switches, rt(u64, 1)) ^ @as(u64, @intCast((s_31.*).count)))); _ = &acc_33; { var i_34: usize = rt(usize, 0); _ = &i_34; if (comptime safe_mode) { if (!((i_34 <= rt(usize, 8)))) @panic("loop invariant failed"); } var _bd35: usize = if (comptime safe_mode) (rt(usize, 8) - i_34) else 0; _ = &_bd35; if (comptime safe_mode) { if (mneg(_bd35)) @panic("loop bound exceeded"); } lp35: while (true) { if ((i_34 < (s_31.*).count)) { { const c_36: CellSlot = maget(&((s_31.*).cells), i_34); const mix_37: u64 = (@as(u64, @intCast((c_36).id)) ^ (mshl(@as(u64, @intCast((c_36).caps)), rt(u64, 16)) ^ (mshl(@as(u64, @intCast((c_36).ticks)), rt(u64, 32)) ^ (c_36).vruntime))); { const vblk17: u64 = (mshl((acc_33 & rt(u64, 4611686018427387903)), rt(u64, 1)) ^ mix_37); acc_33 = vblk17; } { const t35_0 = (i_34 + rt(usize, 1)); i_34 = t35_0; if (comptime safe_mode) { if (!((i_34 <= rt(usize, 8)))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb35 = (rt(usize, 8) - i_34); if (mneg(_nb35) or _nb35 >= _bd35) @panic("loop bound exceeded"); _bd35 = _nb35; } continue :lp35; } } } else { return acc_33; } } } }
+}
+fn m_is_runnable_6(c_38: CellSlot) bool {
+    const ret_39: bool = blk18: { break :blk18 ((((c_38).state == rt(u8, 1)) or ((c_38).state == rt(u8, 2))) and (((c_38).caps & rt(u32, 1)) != rt(u32, 0))); };
+    if (comptime safe_mode) {
+        if (!((ret_39 == ((((c_38).state == rt(u8, 1)) or ((c_38).state == rt(u8, 2))) and (((c_38).caps & rt(u32, 1)) != rt(u32, 0)))))) @panic("postcondition failed");
+    }
+    return ret_39;
+}
+fn m_weighted_cost_7(priority_40: u8, core_class_41: u8) u64 {
+    if (comptime safe_mode) {
+        if (!((priority_40 <= rt(u8, 15)))) @panic("precondition failed");
+        if (!((core_class_41 <= rt(u8, 1)))) @panic("precondition failed");
+    }
+    const ret_42: u64 = blk19: { { const inv_prio_43: u64 = @as(u64, @intCast((rt(u8, 16) - priority_40))); const base_44: u64 = (inv_prio_43 * rt(u64, 10)); const ecore_bonus_45: u64 = (if ((core_class_41 == rt(u8, 0))) rt(u64, 0) else rt(u64, 10)); break :blk19 (base_44 + ecore_bonus_45); } };
+    if (comptime safe_mode) {
+        if (!((ret_42 >= rt(u64, 10)))) @panic("postcondition failed");
+        if (!((ret_42 <= rt(u64, 170)))) @panic("postcondition failed");
+        if (!(((core_class_41 != rt(u8, 0)) or (ret_42 <= rt(u64, 160))))) @panic("postcondition failed");
+        if (!(((core_class_41 == rt(u8, 0)) or (ret_42 >= rt(u64, 20))))) @panic("postcondition failed");
+    }
+    return ret_42;
+}
+fn m_ecore_cost_lemma_8(priority_46: u8) bool {
+    if (comptime safe_mode) {
+        if (!((priority_46 <= rt(u8, 15)))) @panic("precondition failed");
+    }
+    const ret_47: bool = blk20: { break :blk20 (m_weighted_cost_7(priority_46, rt(u8, 0)) < m_weighted_cost_7(priority_46, rt(u8, 1))); };
+    if (comptime safe_mode) {
+        if (!(ret_47)) @panic("postcondition failed");
+    }
+    return ret_47;
+}
+fn m_cell_beats_9(cand_48: CellSlot, best_49: CellSlot) bool {
+    const ret_50: bool = blk21: { if (((cand_48).vruntime < (best_49).vruntime)) { break :blk21 rt(bool, true); } else { if (((cand_48).vruntime > (best_49).vruntime)) { break :blk21 rt(bool, false); } else { if (((cand_48).priority > (best_49).priority)) { break :blk21 rt(bool, true); } else { if (((cand_48).priority < (best_49).priority)) { break :blk21 rt(bool, false); } else { break :blk21 ((cand_48).core_class < (best_49).core_class); } } } } };
+    if (comptime safe_mode) {
+        if (!((!((cand_48).vruntime < (best_49).vruntime) or ret_50))) @panic("postcondition failed");
+        if (!((!((cand_48).vruntime > (best_49).vruntime) or !ret_50))) @panic("postcondition failed");
+    }
+    return ret_50;
+}
+fn m_sched_tick_10(s_51: *SchedState) SchedDecision {
+    const old_s_53: SchedState = if (comptime safe_mode) s_51.* else undefined; _ = &old_s_53;
+    defer { if (comptime safe_mode) { mdeep(s_51); } }
+    const ret_52: SchedDecision = blk22: { { const vblk23: u32 = rt(u32, 2); s_51.*.policy_id = vblk23; } { const n_54: usize = (s_51.*).count; if ((n_54 == rt(usize, 0))) { break :blk22 SchedDecision{ .selected_id = rt(u32, 0), .prev_id = rt(u32, 0), .switched = rt(u8, 0), .ok = rt(u8, 0), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } else { { const cur_55: usize = (if (((s_51.*).current < n_54)) (s_51.*).current else rt(usize, 0)); const prev_id_56: u32 = (maget(&((s_51.*).cells), cur_55)).id; const found_57: usize = blk24: { { var best_idx_58: usize = rt(usize, 8); _ = &best_idx_58; { var i_59: usize = rt(usize, 0); _ = &i_59; if (comptime safe_mode) { if (!((i_59 <= n_54))) @panic("loop invariant failed"); if (!(((best_idx_58 == rt(usize, 8)) or ((best_idx_58 < n_54) and (((maget(&((s_51.*).cells), best_idx_58)).caps & rt(u32, 1)) != rt(u32, 0)))))) @panic("loop invariant failed"); } var _bd60: usize = if (comptime safe_mode) (n_54 - i_59) else 0; _ = &_bd60; if (comptime safe_mode) { if (mneg(_bd60)) @panic("loop bound exceeded"); } lp60: while (true) { if ((i_59 < n_54)) { { const c_61: CellSlot = maget(&((s_51.*).cells), i_59); _ = (if (m_is_runnable_6(mchk(c_61))) (if ((best_idx_58 == rt(usize, 8))) blk25: { const vblk25: usize = i_59; best_idx_58 = vblk25; break :blk25 vblk25; } else (if (m_cell_beats_9(mchk(c_61), mchk(maget(&((s_51.*).cells), best_idx_58)))) blk26: { const vblk26: usize = i_59; best_idx_58 = vblk26; break :blk26 vblk26; } else best_idx_58)) else best_idx_58); { const t60_0 = (i_59 + rt(usize, 1)); i_59 = t60_0; if (comptime safe_mode) { if (!((i_59 <= n_54))) @panic("loop invariant failed"); if (!(((best_idx_58 == rt(usize, 8)) or ((best_idx_58 < n_54) and (((maget(&((s_51.*).cells), best_idx_58)).caps & rt(u32, 1)) != rt(u32, 0)))))) @panic("loop invariant failed"); } if (comptime safe_mode) { const _nb60 = (n_54 - i_59); if (mneg(_nb60) or _nb60 >= _bd60) @panic("loop bound exceeded"); _bd60 = _nb60; } continue :lp60; } } } else { break :blk24 best_idx_58; } } } } }; if ((found_57 >= n_54)) { break :blk22 SchedDecision{ .selected_id = rt(u32, 0), .prev_id = prev_id_56, .switched = rt(u8, 0), .ok = rt(u8, 0), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } else { _ = blk27: { { var prev_cell_62: CellSlot = maget(&((s_51.*).cells), cur_55); _ = &prev_cell_62; if (((prev_cell_62).state == rt(u8, 2))) { { const vblk28: u8 = rt(u8, 1); prev_cell_62.state = vblk28; } { const iblk29_1: usize = cur_55; const vblk29: CellSlot = prev_cell_62; if (comptime safe_mode) { if (mneg(iblk29_1) or iblk29_1 >= 8) @panic("index out of bounds"); } s_51.*.cells[@as(usize, @intCast(iblk29_1))] = vblk29; } break :blk27 rt(u8, 0); } else { break :blk27 rt(u8, 0); } } }; { var next_cell_63: CellSlot = maget(&((s_51.*).cells), found_57); _ = &next_cell_63; { const vblk30: u8 = rt(u8, 2); next_cell_63.state = vblk30; } _ = (if (((next_cell_63).ticks < rt(u32, 4294967295))) blk31: { const vblk31: u32 = ((next_cell_63).ticks + rt(u32, 1)); next_cell_63.ticks = vblk31; break :blk31 vblk31; } else (next_cell_63).ticks); _ = blk32: { { const cost_64: u64 = m_weighted_cost_7((next_cell_63).priority, (next_cell_63).core_class); if (((next_cell_63).vruntime < rt(u64, 18446744073709550000))) { break :blk32 blk33: { const vblk33: u64 = ((next_cell_63).vruntime + cost_64); next_cell_63.vruntime = vblk33; break :blk33 vblk33; }; } else { break :blk32 (next_cell_63).vruntime; } } }; { const iblk34_1: usize = found_57; const vblk34: CellSlot = next_cell_63; if (comptime safe_mode) { if (mneg(iblk34_1) or iblk34_1 >= 8) @panic("index out of bounds"); } s_51.*.cells[@as(usize, @intCast(iblk34_1))] = vblk34; } { const did_switch_65: u8 = (if ((found_57 != cur_55)) rt(u8, 1) else rt(u8, 0)); { const vblk35: usize = found_57; s_51.*.current = vblk35; } _ = (if (((s_51.*).total_ticks < rt(u64, 18446744073709550000))) blk36: { const vblk36: u64 = ((s_51.*).total_ticks + rt(u64, 1)); s_51.*.total_ticks = vblk36; break :blk36 vblk36; } else (s_51.*).total_ticks); _ = (if (((did_switch_65 == rt(u8, 1)) and ((s_51.*).switches < rt(u64, 18446744073709550000)))) blk37: { const vblk37: u64 = ((s_51.*).switches + rt(u64, 1)); s_51.*.switches = vblk37; break :blk37 vblk37; } else (s_51.*).switches); break :blk22 SchedDecision{ .selected_id = (next_cell_63).id, .prev_id = prev_id_56, .switched = did_switch_65, .ok = rt(u8, 1), .pad0 = rt(u16, 0), .policy_id = rt(u32, 2) }; } } } } } } };
+    if (comptime safe_mode) {
+        if (!(((ret_52).policy_id == rt(u32, 2)))) @panic("postcondition failed");
+        if (!(((s_51.*).policy_id == rt(u32, 2)))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or ((ret_52).ok == rt(u8, 1))))) @panic("postcondition failed");
+        if (!(((s_51.*).count == (old_s_53).count))) @panic("postcondition failed");
+        if (!(((s_51.*).total_ticks >= (old_s_53).total_ticks))) @panic("postcondition failed");
+        if (!(((s_51.*).switches >= (old_s_53).switches))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or ((s_51.*).current < (s_51.*).count)))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or (((maget(&((s_51.*).cells), (s_51.*).current)).caps & rt(u32, 1)) != rt(u32, 0))))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or ((maget(&((s_51.*).cells), (s_51.*).current)).state == rt(u8, 2))))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or ((ret_52).selected_id == (maget(&((s_51.*).cells), (s_51.*).current)).id)))) @panic("postcondition failed");
+        if (!((((ret_52).ok == rt(u8, 0)) or (((old_s_53).total_ticks >= rt(u64, 18446744073709550000)) or ((s_51.*).total_ticks == ((old_s_53).total_ticks + rt(u64, 1))))))) @panic("postcondition failed");
+    }
+    return ret_52;
 }
 pub const sched_policy_id = m_sched_policy_id_1;
 pub const sched_init = m_sched_init_2;
 pub const sched_register = m_sched_register_3;
 pub const sched_validate = m_sched_validate_4;
 pub const sched_checksum = m_sched_checksum_5;
-pub const sched_tick = m_sched_tick_9;
+pub const sched_tick = m_sched_tick_10;
 pub const MalmModuleHeader = extern struct {
     magic: u32 = 0x4D4C4D31,
     abi_version: u32 = 1,
@@ -158,7 +224,7 @@ fn hs_wrap_SchedCellVTable_register(a0: *SchedState, a1: u32, a2: u8, a3: u8, a4
     return m_sched_register_3(a0, a1, a2, a3, a4);
 }
 fn hs_wrap_SchedCellVTable_tick(a0: *SchedState) callconv(.c) SchedDecision {
-    return m_sched_tick_9(a0);
+    return m_sched_tick_10(a0);
 }
 fn hs_wrap_SchedCellVTable_validate(a0: *const SchedState) callconv(.c) u8 {
     return m_sched_validate_4(a0);

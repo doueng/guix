@@ -54,8 +54,9 @@
 (run! ["./pmu_determinism"])
 (run! ["./kvm_multiverse" "./guest.bin"])
 (run! [quint "test" "--max-samples=200" "--seed=0x2026" "kol_multiverse.qnt"])
+(println "--- Quint randomized simulation (2,000 traces x 50 steps; NOT exhaustive model checking) ---")
 (run! [quint "run" "--verbosity=1" "--seed=0x2026" "--max-steps=50" "--max-samples=2000" "--invariant=invAllSafety" "kol_multiverse.qnt"])
-(run! [malm "verify" "kol_stage2_cow.malm"])
+(run! [malm "verify" "kol_stage2_cow.malm" "--fail-on-unknown"])
 (let [r (capture! [malm "run" "kol_stage2_cow.malm"])
       out (str/trim (:out r))]
   (when-not (and (zero? (:exit r)) (= out "42"))

@@ -1,8 +1,10 @@
 // KÖL (Keel) Formal Verification Model:
 // EL2 Stage-2 16 KB CoW Multiverse Fork / Commit / Abort / Ring-1 Panic-Rewind Protocol
 //
-// Verified with Quint:
+// Checked with Quint:
+//   quint test --max-samples=1 --seed=0x2026 kol_multiverse.qnt
 //   quint run --max-steps=50 --max-samples=2000 --invariant=invAllSafety kol_multiverse.qnt
+//   quint verify --max-steps=<k> --invariant=invAllSafety kol_multiverse.qnt (Apalache bounded SMT)
 //
 // Models:
 //  - Physical 16 KB frame pool with strict reference counting (no leaks, no double-free)
@@ -14,7 +16,8 @@
 
 module kol_multiverse {
 
-  // Small finite model bounds for exhaustive state-space coverage
+  // Small finite model bounds for bounded SMT checking and randomized simulation
+  // (NOT an unbounded proof of real 64 GiB / L2+L3 / DMA / concurrent hardware!)
   pure val NUM_IPA: int = 4          // Guest IPA pages per timeline (0..3)
   pure val MAX_PHYS: int = 16        // Total physical 16 KB frames (0..15)
   pure val MAX_TIMELINES: int = 6    // Bound on concurrently active timelines
@@ -311,8 +314,9 @@ module kol_multiverse {
 
   // ---- Action 6: Ring-1 Crash-Proof Panic-Rewind ----
   // Triggered on EL1 kernel panic / j313-sched BPF fault / Btrfs corruption!
-  // Discards the panicked activeRoot frames and atomically spawns a fresh activeRoot
-  // from the newest immutable Ring-1 snapshot (all Stage-2 entries RO, CoW-shared).
+  // Discards the panicked activeRoot frames (releasing their refcounts here;
+  // forensic quarantine in a real system would keep them pinned until freed)
+  // and atomically spawns a fresh activeRoot from the newest immutable Ring-1 snapshot.
   action panicAndRewind: bool = all {
     ringSnaps.length() > 0,
     val oldRoot = timelines.get(activeRoot)
@@ -420,22 +424,25 @@ module kol_multiverse {
     stats.rewinds >= 1,
   }
 
-  // Deterministic scenario test confirming reachability + safety together
+  // Deterministic scenario test confirming reachability of ALL protocol paths
+  // (including in-place refcount==1 CoW upgrade!) + safety invariants together.
   run fullProtocolScenarioTest = {
     init
-      .then(forkTimeline(0))                  // tid 1 forked from root 0 (all RO)
-      .then(guestWrite(1, 0))                 // CoW copy on child tid 1 (ipa 0)
-      .then(guestWrite(0, 1))                 // CoW copy on root 0 (ipa 1)
+      .then(forkTimeline(0))                  // tid 1 forked from root 0 (all RO, rc=3)
+      .then(guestWrite(1, 0))                 // CoW copy on child tid 1 (ipa 0 -> fresh frame p1, rc=1, writable=true)
+      .then(guestWrite(0, 1))                 // CoW copy on root 0 (ipa 1 -> fresh frame p2, rc=1, writable=true)
       .then(takeRingSnapshot)                 // Ring-1 epoch 1
       .then(takeRingSnapshot)                 // Ring-1 epoch 2
       .then(takeRingSnapshot)                 // Ring-1 epoch 3 (evicts epoch 0!)
-      .then(forkTimeline(0))                  // tid 2 forked from root 0
-      .then(abortTimeline(2))                 // abort tid 2 (drops refcount back!)
-      .then(guestWrite(1, 0))                 // in-place upgrade or RW write on tid 1
+      .then(forkTimeline(1))                  // tid 2 forked from tid 1 (demotes tid 1 ipa 0 to RO, rc[p1]=2!)
+      .then(abortTimeline(2))                 // abort tid 2 (drops rc[p1] back to 1 while tid 1 ipa 0 stays RO!)
+      .then(guestWrite(1, 0))                 // IN-PLACE CoW UPGRADE on tid 1 ipa 0 (rc==1, writable=false -> true; cowUpgrades=1!)
       .then(commitTimeline(1))                // atomic commit: tid 1 becomes activeRoot
       .then(panicAndRewind)                   // EL1 panic -> Ring-1 rewind to epoch 3!
       .then(all {
         assert(invAllSafety),
+        assert(reachedFullProtocol),
+        assert(stats.cowUpgrades >= 1),
         assert(stats.forks >= 2),
         assert(stats.cowCopies >= 2),
         assert(stats.aborts >= 1),

@@ -11,11 +11,13 @@
 
 (ns malm-bpf
   (:require [babashka.fs :as fs]
+            [babashka.process :as proc]
             [clojure.string :as str]
             [malm.check :as c]
             [malm.core :as m]
             [malm.interp :as interp]
-            [malm.smt :as smt]))
+            [malm.smt :as smt])
+  (:import (java.security MessageDigest)))
 
 ;; ---------------------------------------------------------------------------
 ;; eBPF ISA Constants (RFC 9669 / Linux include/uapi/linux/bpf.h)
@@ -414,6 +416,33 @@
       (let [s (first xs)]
         (recur (rest xs) (into buf (str-bytes s)) (assoc offs s (count buf)))))))
 
+(defn sha256-hex [^String s]
+  (let [md (MessageDigest/getInstance "SHA-256")
+        bs (.digest md (.getBytes s "UTF-8"))]
+    (apply str (map #(format "%02x" (bit-and % 0xff)) bs))))
+
+(defn detect-z3-version [z3-path]
+  (try
+    (let [{:keys [exit out]} (proc/sh {:continue true} z3-path "--version")]
+      (if (zero? exit)
+        (or (second (re-find #"version\s+([0-9][0-9A-Za-z._-]*)" out))
+            (str/trim out))
+        "unknown"))
+    (catch Exception _ "unknown")))
+
+(defn build-elf-note
+  "Build a standards-compliant ELF64 SHT_NOTE record (Elf64_Nhdr + 4-byte aligned name & desc)."
+  [^String note-name ^String desc-str note-type]
+  (let [name-bytes (vec (str-bytes note-name))
+        desc-bytes (vec (str-bytes desc-str))
+        pad4 (fn [bs] (let [r (mod (count bs) 4)]
+                        (if (zero? r) bs (into bs (repeat (- 4 r) 0)))))]
+    (vec (concat (u32-le (count name-bytes))
+                 (u32-le (count desc-bytes))
+                 (u32-le note-type)
+                 (pad4 name-bytes)
+                 (pad4 desc-bytes)))))
+
 (defn build-elf64-bpf [compiled-fns proof-note-str]
   ;; Concatenate compiled functions in .text (8-byte aligned), record symbol offsets
   (let [[text-bytes fn-syms]
@@ -424,7 +453,7 @@
                 [[] []]
                 compiled-fns)
         license-bytes (vec (str-bytes "GPL"))
-        proof-bytes   (vec (str-bytes proof-note-str))
+        proof-bytes   (build-elf-note "SVETS" proof-note-str 1)
         ;; Section names
         shstr (build-strtab [".text" "license" ".note.svets.proof" ".symtab" ".strtab" ".shstrtab"])
         strtab (build-strtab (map :name fn-syms))
@@ -528,16 +557,22 @@
 
     (let [fn-map   (into {} (map (juxt :z identity) (:fns prog)))
           targets  (filter #(#{"j313-select-cpu" "j313-enqueue-dsq" "j313-cpuperf-scaled"} (:name %)) (:fns prog))
+          src-base (str (fs/file-name src-path))
+          src-hash (subs (sha256-hex src-text) 0 16)
+          z3-ver   (detect-z3-version z3-path)
           t3       (System/nanoTime)
           compiled (mapv #(compile-fn fn-map %) targets)
-          proof-cert (str "SVETS-PCC-v1;src=" src-path
-                          ";z3=4.13.0;status=ALL_PROVED;fns="
+          proof-cert (str "SVETS-PCC-v1;scope=MALM_SOURCE_ONLY;src=" src-base
+                          ";src_sha256=" src-hash
+                          ";z3=" z3-ver
+                          ";status=ALL_PROVED;fns="
                           (str/join "," (map #(str (:fn %) ":" (or (:checks %) 0)) verdicts)))
           elf-bytes (build-elf64-bpf compiled proof-cert)
           t4       (System/nanoTime)]
       (fs/write-bytes out-elf elf-bytes)
-      (printf "Codegen + ELF64 emit: %.2f ms -> %s (%d bytes)\n"
-              (/ (- t4 t3) 1e6) out-elf (alength elf-bytes))
+      (let [t5 (System/nanoTime)]
+        (printf "Codegen + ELF64 emit: %.2f ms | Total end-to-end (typecheck+Z3+emit+write): %.2f ms -> %s (%d bytes)\n"
+                (/ (- t4 t3) 1e6) (/ (- t5 t0) 1e6) out-elf (alength elf-bytes)))
       (doseq [cf compiled]
         (printf "  BPF func %-22s : %3d insns (%4d bytes), stack=%3d B / 512 B\n"
                 (:name cf) (count (:insns cf)) (count (:bytes cf)) (:stack-used cf)))
@@ -556,11 +591,14 @@
         ;; Exhaustive cls for j313_enqueue_dsq
         (doseq [cls (range 8)]
           (.append sb (format "j313_enqueue_dsq\t%d\t%d\n" cls (eval-fn "j313-enqueue-dsq" [cls]))))
-        ;; Grid for j313_cpuperf_scaled
-        (doseq [is-p [0 1] cls [0 2 3 4] cap [0 200 512 1024] util [0 100 400 900 1200]]
+        ;; Grid for j313_cpuperf_scaled including cap < 256 and asymmetric e_cap != p_cap
+        (doseq [is-p [0 1]
+                cls [0 2 3 4]
+                [ec pc] [[0 0] [200 200] [512 512] [1024 1024] [128 640] [640 128] [1 1024] [1024 1]]
+                util [0 100 400 900 1200]]
           (.append sb (format "j313_cpuperf_scaled\t%d,%d,%d,%d,%d\t%d\n"
-                              is-p cls cap cap util
-                              (eval-fn "j313-cpuperf-scaled" [is-p cls cap cap util]))))
+                              is-p cls ec pc util
+                              (eval-fn "j313-cpuperf-scaled" [is-p cls ec pc util]))))
         ;; Comprehensive edge + structured sweep for j313_select_cpu
         (doseq [cls [0 1 2 3 4]
                 pol [0 1 2 3 4 5 6 7]

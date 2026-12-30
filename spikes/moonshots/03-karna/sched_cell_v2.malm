@@ -1,5 +1,9 @@
-;; KÄRNA Scheduler Cell v2: Energy-Aware Priority-Weighted Min-VRuntime (Z3-verified)
-;; ABI-identical hot-swap replacement for sched_cell.malm (identical schema_hash!).
+;; KÄRNA Scheduler Cell v2: Priority-Weighted Min-VRuntime (Z3-verified)
+;; ABI-identical hot-swap replacement for sched_cell.malm (identical schema_hash).
+;; Note: `core-class` models a scheduling-table cost weight (0 = E-core class bonus,
+;; 1 = P-core class); Stage 0 executes on 1 vCPU in KVM and does not perform SMP
+;; core placement. Z3 proves :ensures postconditions including capability gating,
+;; monotonic tick/switch counters, and strict E-core < P-core cost ordering.
 
 (defconst ^usize max-cells 8usize)
 
@@ -62,9 +66,17 @@
               :pad0 0u16 :policy-id 2u32}})
 
 (defn ^u32 sched-policy-id []
+  {:ensures [(= % 2u32)]}
   2u32)
 
 (defn ^void sched-init [^(&mut SchedState) s]
+  {:ensures [(= (. s :count) 0usize)
+             (= (. s :current) 0usize)
+             (= (. s :total-ticks) 0u64)
+             (= (. s :switches) 0u64)
+             (= (. s :generation) 0u32)
+             (= (. s :policy-id) 2u32)
+             (= (. s :dropped-ticks) 0u32)]}
   (loop [^usize i 0usize]
     {:invariant [(<= i max-cells)]
      :variant (- max-cells i)}
@@ -84,6 +96,13 @@
   (set! (. s :pad0) 0u32))
 
 (defn ^u8 sched-register [^(&mut SchedState) s ^u32 id ^u8 priority ^u8 core-class ^u32 caps]
+  {:ensures [(or (= % 0u8) (= % 1u8))
+             (or (= % 0u8) (= (. s :count) (+ (. (old s) :count) 1usize)))
+             (or (= % 1u8) (= (. s :count) (. (old s) :count)))
+             (or (= % 0u8)
+                 (if (not= (bit-and caps cap-run) 0u32)
+                   (= (. (aget (. s :cells) (. (old s) :count)) :state) state-ready)
+                   (= (. (aget (. s :cells) (. (old s) :count)) :state) state-blocked)))]}
   (if (or (>= (. s :count) max-cells) (or (> priority 15u8) (> core-class 1u8)))
     0u8
     (let [idx (. s :count)
@@ -94,6 +113,7 @@
       1u8)))
 
 (defn ^u8 sched-validate [^(& SchedState) s]
+  {:ensures [(or (= % 0u8) (= % 1u8))]}
   (if (or (> (. s :count) max-cells)
           (or (>= (. s :current) max-cells)
               (not= (. s :dropped-ticks) 0u32)))
@@ -127,19 +147,32 @@
         acc))))
 
 (defn- ^bool is-runnable [^CellSlot c]
+  {:ensures [(= % (and (or (= (. c :state) state-ready) (= (. c :state) state-running))
+                       (not= (bit-and (. c :caps) cap-run) 0u32)))]}
   (and (or (= (. c :state) state-ready) (= (. c :state) state-running))
        (not= (bit-and (. c :caps) cap-run) 0u32)))
 
 (defn- ^u64 weighted-cost [^u8 priority ^u8 core-class]
-  {:requires [(<= priority 15u8) (<= core-class 1u8)]}
+  {:requires [(<= priority 15u8) (<= core-class 1u8)]
+   :ensures [(>= % 10u64)
+             (<= % 170u64)
+             (or (not= core-class 0u8) (<= % 160u64))
+             (or (= core-class 0u8) (>= % 20u64))]}
   ;; Higher priority => smaller vruntime increment => larger CPU share.
-  ;; E-core interactive cells (core-class == 0) get a 10-unit energy-efficiency bonus.
+  ;; E-core class (core-class == 0) receives a 10-unit lower vruntime increment.
   (let [inv-prio (as u64 (- 16u8 priority))
         base (* inv-prio 10u64)
         ecore-bonus (if (= core-class 0u8) 0u64 10u64)]
     (+ base ecore-bonus)))
 
+(defn- ^bool ecore-cost-lemma [^u8 priority]
+  {:requires [(<= priority 15u8)]
+   :ensures [%]}
+  (< (weighted-cost priority 0u8) (weighted-cost priority 1u8)))
+
 (defn- ^bool cell-beats [^CellSlot cand ^CellSlot best]
+  {:ensures [(or (not (< (. cand :vruntime) (. best :vruntime))) %)
+             (or (not (> (. cand :vruntime) (. best :vruntime))) (not %))]}
   (if (< (. cand :vruntime) (. best :vruntime))
     true
     (if (> (. cand :vruntime) (. best :vruntime))
@@ -151,6 +184,22 @@
           (< (. cand :core-class) (. best :core-class)))))))
 
 (defn ^SchedDecision sched-tick [^(&mut SchedState) s]
+  {:ensures [(= (. % :policy-id) 2u32)
+             (= (. s :policy-id) 2u32)
+             (or (= (. % :ok) 0u8) (= (. % :ok) 1u8))
+             (= (. s :count) (. (old s) :count))
+             (>= (. s :total-ticks) (. (old s) :total-ticks))
+             (>= (. s :switches) (. (old s) :switches))
+             (or (= (. % :ok) 0u8) (< (. s :current) (. s :count)))
+             (or (= (. % :ok) 0u8)
+                 (not= (bit-and (. (aget (. s :cells) (. s :current)) :caps) cap-run) 0u32))
+             (or (= (. % :ok) 0u8)
+                 (= (. (aget (. s :cells) (. s :current)) :state) state-running))
+             (or (= (. % :ok) 0u8)
+                 (= (. % :selected-id) (. (aget (. s :cells) (. s :current)) :id)))
+             (or (= (. % :ok) 0u8)
+                 (>= (. (old s) :total-ticks) max-u64-safe)
+                 (= (. s :total-ticks) (+ (. (old s) :total-ticks) 1u64)))]}
   (set! (. s :policy-id) 2u32)
   (let [n (. s :count)]
     (if (= n 0usize)
@@ -159,7 +208,10 @@
             prev-id (. (aget (. s :cells) cur) :id)
             found (let-mut [best-idx max-cells]
                     (loop [^usize i 0usize]
-                      {:invariant [(<= i n) (or (= best-idx max-cells) (< best-idx n))]
+                      {:invariant [(<= i n)
+                                   (or (= best-idx max-cells)
+                                       (and (< best-idx n)
+                                            (not= (bit-and (. (aget (. s :cells) best-idx) :caps) cap-run) 0u32)))]
                        :variant (- n i)}
                       (if (< i n)
                         (let [c (aget (. s :cells) i)]

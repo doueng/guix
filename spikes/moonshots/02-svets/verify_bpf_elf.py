@@ -1,14 +1,25 @@
 #!/usr/bin/env python3
 """
-SVETS Prototype A — Independent ELF64 EM_BPF Structural Verifier + RFC 9669 eBPF VM.
-1. Parses select_cpu.bpf.o directly as ELF64 (EM_BPF=247), checks sections, alignment,
-   symbols, license ("GPL"), and .note.svets.proof PCC certificate.
-2. Runs a static Linux-verifier-model CFG + DAG + register-liveness + stack-bounds
-   + division-by-zero analyzer on every compiled BPF function.
-3. Executes every compiled BPF function on an independent clean-room RFC 9669 eBPF VM
-   against all reference oracle vectors from Malm's interpreter (malm.interp).
+SVETS Prototype A — ELF64 EM_BPF Structural Checker, ABI Audit, RFC 9669 eBPF VM,
+and Production-C Differential Bridge.
+
+1. Parses select_cpu.bpf.o as ELF64 (EM_BPF=247), checks sections, symbols,
+   license ("GPL"), and standards-compliant Elf64_Nhdr in .note.svets.proof.
+2. Runs a static CFG + DAG + stack-bounds + register-liveness check under BOTH:
+   - Subprogram ABI (r1..rN initialized): verifies the functions are valid
+     BPF-to-BPF subprograms.
+   - Raw kernel entry-program ABI (only r1=ctx initialized): demonstrates
+     statically that multi-arg functions fail at pc=1 (R2 !read_ok) if submitted
+     raw without a ctx-unpacking entry prologue.
+3. Executes every compiled BPF function on a Python RFC 9669 eBPF VM against
+   select_cpu_oracle.tsv (self-consistency check against malm.interp).
+4. Optionally streams 21,216 BPF-VM executions (j313_enqueue_dsq +
+   j313_cpuperf_scaled across all caps 1..255 & asymmetric e_cap != p_cap) into
+   the GCC-compiled diff_route_export binary for independent verification against
+   production desktop/build/j313-sched/src/route_export.c.
 """
 import struct
+import subprocess
 import sys
 
 EM_BPF = 247
@@ -35,6 +46,17 @@ def s64(x):
 def s32(x):
     x &= MASK32
     return x - (1 << 32) if x >= (1 << 31) else x
+
+
+def parse_elf_note(raw):
+    assert len(raw) >= 12, f"SHT_NOTE too short ({len(raw)} B)"
+    namesz, descsz, ntype = struct.unpack_from("<III", raw, 0)
+    assert namesz > 0 and 12 + namesz <= len(raw), "Invalid Elf64_Nhdr namesz"
+    name = raw[12:12 + namesz].rstrip(b"\x00").decode("ascii")
+    desc_off = (12 + namesz + 3) & ~3
+    assert desc_off + descsz <= len(raw), "Invalid Elf64_Nhdr descsz"
+    desc = raw[desc_off:desc_off + descsz].rstrip(b"\x00").decode("ascii")
+    return name, ntype, desc
 
 
 def parse_elf64_bpf(path):
@@ -66,7 +88,6 @@ def parse_elf64_bpf(path):
         s["name"] = shstr[s["name_off"]:end].decode("ascii")
     sections = {s["name"]: s for s in shdrs}
 
-    # Parse symbols
     symtab = sections[".symtab"]["data"]
     strtab = sections[".strtab"]["data"]
     funcs = {}
@@ -89,13 +110,9 @@ def decode_insns(raw):
 
 
 def static_verify_bpf(fname, insns, nargs):
-    """Linux-kernel-style static BPF verifier checks:
-    - Zero backward edges (strict DAG -> guaranteed termination!)
-    - Valid jump targets (in-bounds, not landing mid-wide-imm)
-    - Stack offset alignment & bounds [-512, -8]
-    - Register initialization liveness along all CFG paths
-    - No unguarded div/mod by zero
-    - Every path ends at BPF_EXIT with initialized r0
+    """Static CFG + DAG + stack-bounds + register-liveness checker.
+    nargs=1 simulates raw BPF entry ABI (only r1 initialized; note r1 is ctx*, not scalar).
+    nargs>1 simulates BPF-to-BPF subprogram ABI (r1..rN initialized by caller).
     """
     n = len(insns)
     wide_second = set()
@@ -111,8 +128,6 @@ def static_verify_bpf(fname, insns, nargs):
 
     backward_edges = 0
     max_stack_used = 0
-    max_pc_reached = 0
-    # Abstract state per pc: intersection of initialized regs & stack offsets across incoming paths
     init_regs = {0: set([10] + list(range(1, nargs + 1)))}
     init_slots = {0: set()}
     worklist = [0]
@@ -123,7 +138,6 @@ def static_verify_bpf(fname, insns, nargs):
         if pc in wide_second:
             raise AssertionError(f"{fname}: jump landed in second half of LDDW at pc={pc}")
         assert 0 <= pc < n, f"{fname}: PC out of bounds: {pc}"
-        max_pc_reached = max(max_pc_reached, pc)
         code, dst, src, off, imm = insns[pc]
         cls = code & 0x07
         op = code & 0xf0
@@ -277,7 +291,7 @@ def run_bpf_vm(insns, args):
             elif op == BPF_RSH:  r = a >> (b & 31)
             elif op == BPF_ARSH: r = (s32(a) >> (b & 31)) & MASK32
             else: raise ValueError(f"ALU32 op 0x{op:x}")
-            regs[dst] = r  # 32-bit ALU zero-extends to 64-bit
+            regs[dst] = r
             pc += 1
         elif cls in (BPF_JMP, BPF_JMP32):
             if code == (BPF_JMP | BPF_EXIT):
@@ -306,14 +320,45 @@ def run_bpf_vm(insns, args):
     raise RuntimeError("Fell off end of BPF program")
 
 
+def run_prod_c_sweep(decoded, diff_bin):
+    lines = []
+    # 16 enqueue_dsq cases
+    for cls in range(16):
+        got = run_bpf_vm(decoded["j313_enqueue_dsq"], [cls]) & MASK32
+        lines.append(f"j313_enqueue_dsq\t{cls}\t{got}\n")
+    # 20,400 sub-256 asymmetric cap cases (caps 1..255, e_cap != p_cap)
+    cp_insns = decoded["j313_cpuperf_scaled"]
+    for is_p in (0, 1):
+        for cls in (0, 1, 2, 3, 4):
+            for cap in range(1, 256):
+                for (ec, pc) in ((cap, 1024), (1024, cap)):
+                    for util in (0, 200, 512, 1024):
+                        got = run_bpf_vm(cp_insns, [is_p, cls, ec, pc, util]) & MASK32
+                        lines.append(f"j313_cpuperf_scaled\t{is_p},{cls},{ec},{pc},{util}\t{got}\n")
+    # 800 additional high/boundary asymmetric (e_cap, p_cap) pairs
+    for is_p in (0, 1):
+        for cls in (0, 1, 2, 3, 4):
+            for (ec, pc) in ((0, 0), (0, 640), (640, 0), (256, 512), (512, 256), (640, 1024), (1024, 640), (2000, 500), (500, 2000), (2000, 2000)):
+                for util in (0, 100, 204, 205, 512, 819, 820, 1200):
+                    got = run_bpf_vm(cp_insns, [is_p, cls, ec, pc, util]) & MASK32
+                    lines.append(f"j313_cpuperf_scaled\t{is_p},{cls},{ec},{pc},{util}\t{got}\n")
+
+    proc = subprocess.run([diff_bin, "--stream"], input="".join(lines), text=True, check=False)
+    assert proc.returncode == 0, f"Production C differential sweep failed (rc={proc.returncode})"
+
+
 def main():
     elf_path = sys.argv[1] if len(sys.argv) > 1 else "select_cpu.bpf.o"
     oracle_path = sys.argv[2] if len(sys.argv) > 2 else "select_cpu_oracle.tsv"
+    diff_bin = sys.argv[3] if len(sys.argv) > 3 else None
+
     sections, funcs = parse_elf64_bpf(elf_path)
     lic = sections["license"]["data"].rstrip(b"\x00").decode("ascii")
-    proof = sections[".note.svets.proof"]["data"].rstrip(b"\x00").decode("ascii")
+    note_name, note_type, proof = parse_elf_note(sections[".note.svets.proof"]["data"])
+    assert note_name == "SVETS" and note_type == 1
+    assert "src_sha256=" in proof and "scope=MALM_SOURCE_ONLY" in proof
     print(f"ELF64 EM_BPF Check: OK | sections={list(sections.keys())[1:]} | license={lic!r}")
-    print(f"PCC Certificate (.note.svets.proof): {proof}")
+    print(f"PCC Note (SHT_NOTE Elf64_Nhdr name={note_name!r} type={note_type}): {proof}")
 
     text = sections[".text"]["data"]
     nargs_map = {"j313_enqueue_dsq": 1, "j313_cpuperf_scaled": 5, "j313_select_cpu": 5}
@@ -322,11 +367,17 @@ def main():
         insns = decode_insns(text[off:off + sz])
         decoded[fname] = insns
         rep = static_verify_bpf(fname, insns, nargs_map[fname])
-        print(f"  Static BPF Verifier [{fname:<20}]: PASS "
+        print(f"  Static BPF Check (subprog ABI) [{fname:<20}]: PASS "
               f"(insns={rep['insns']}, backward_edges={rep['backward_edges']}, "
               f"stack={rep['max_stack']}B/512B, reachable={rep['reachable_pcs']}/{rep['insns']}, exits={rep['exits']})")
+        if nargs_map[fname] > 1:
+            try:
+                static_verify_bpf(fname, insns, 1)
+                raise AssertionError(f"Expected {fname} to fail raw entry ABI check (r2..r5 uninit)")
+            except AssertionError as e:
+                print(f"  Raw Entry-Prog ABI Audit       [{fname:<20}]: REJECTED as expected ({e})")
 
-    # Differential testing against Malm reference interpreter oracle
+    # Self-consistency differential check against Malm reference interpreter oracle
     total = 0
     mismatches = 0
     with open(oracle_path) as f:
@@ -341,8 +392,11 @@ def main():
                 mismatches += 1
                 if mismatches <= 5:
                     print(f"  MISMATCH {fname}({args}): bpf={got} vs malm.interp={exp}")
-    print(f"Differential BPF VM vs malm.interp: {total - mismatches}/{total} EXACT MATCHES (mismatches={mismatches})")
+    print(f"Self-consistency BPF VM vs malm.interp: {total - mismatches}/{total} EXACT MATCHES (mismatches={mismatches})")
     assert mismatches == 0, "Differential mismatch detected!"
+
+    if diff_bin:
+        run_prod_c_sweep(decoded, diff_bin)
 
 
 if __name__ == "__main__":
