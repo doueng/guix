@@ -9,6 +9,7 @@
   "glslang" : "/gnu/store/vwphkzrj8nilys085kdr634a3kivhd68-glslang-1.4.357.0/bin/glslangValidator",
   "grim" : "/gnu/store/4khsqkv2nna7zw5d4b414ybpy2sbab9n-grim-1.5.0/bin/grim",
   "jj" : "/gnu/store/36r1j1a2b28s7yknrmq8y0yw7hswjz06-jujutsu-0.48.0/bin/jj",
+  "node" : "/gnu/store/rg1pfr3vprki77cd9rsqn1i9c2mg9m2x-node-26.12.1/bin/node",
   "notify_send" : "/gnu/store/986sz3ncwd7qwja0lygxx5v3l9y7rh2y-libnotify-0.8.8/bin/notify-send",
   "pipewire" : "/gnu/store/9gq8spphwym1x02yhlgqs96z608q3jm8-asahi-pipewire-1.6.8/bin/pipewire",
   "python3" : "/gnu/store/4fiydi4cwbx94n1w147lyq8fmpc3xq8h-python-3.12.15/bin/python3",

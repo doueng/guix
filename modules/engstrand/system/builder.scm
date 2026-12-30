@@ -24,6 +24,7 @@
   #:use-module ((gnu packages image) #:select (grim libjpeg-turbo slurp))
   #:use-module (gnu packages linux)
   #:use-module (gnu packages maths)
+  #:use-module ((gnu packages node) #:select (node))
   #:use-module (gnu packages python)
   #:use-module ((gnu packages rust-apps) #:select (ripgrep))
   #:use-module (gnu packages sqlite)
@@ -104,6 +105,7 @@
                                                   #$(file-append zig-0.17 "/bin") ":"
                                                   #$(file-append python "/bin") ":"
                                                   #$(file-append sqlite-next "/bin") ":"
+                                                  #$(file-append node "/bin") ":"
                                                   #$(file-append ripgrep "/bin") ":"
                                                   #$(file-append fd "/bin") ":"
                                                   "/run/current-system/profile/bin:"
@@ -252,7 +254,7 @@ public SSH on port 22 for initial deploy before Tailscale is up."
       (packages (append (features->builder-packages features)
                         (cons* git jujutsu curl snabb quint z3 glslang
                                wayland wayland-protocols wlr-protocols mesa
-                               zig-0.17 python sqlite-next ripgrep fd
+                               zig-0.17 python sqlite-next node ripgrep fd
                                dbus grim libjpeg-turbo libnotify libxkbcommon pipewire slurp
                                wireplumber wtype
                                (append %desktop-fonts (operating-system-packages base)))))

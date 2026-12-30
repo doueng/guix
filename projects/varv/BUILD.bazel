@@ -225,6 +225,7 @@ VARV_ENV = {
         GUIX_PATHS["quint"].rsplit("/", 1)[0],
         GUIX_PATHS["sqlite3"].rsplit("/", 1)[0],
         GUIX_PATHS["python3"].rsplit("/", 1)[0],
+        GUIX_PATHS["node"].rsplit("/", 1)[0],
         GUIX_PATHS["rg"].rsplit("/", 1)[0],
         GUIX_PATHS["fd"].rsplit("/", 1)[0],
         GUIX_PATHS["getent"].rsplit("/", 1)[0],

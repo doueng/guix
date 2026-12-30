@@ -95,6 +95,7 @@
              "jj" (pick "jj" #(store-bin profile "jj" #"-jujutsu-\d" "jj" %))
              "python3" (pick "python3" #(store-bin profile "python3" #"-python-3\." "python3" %))
              "sqlite3" (pick "sqlite3" #(store-bin profile "sqlite3" #"-sqlite-3\." "sqlite3" %))
+             "node" (pick "node" #(store-bin profile "node" #"-node-\d" "node" %))
              "rg" (pick "rg" #(store-bin profile "rg" #"-ripgrep-\d" "rg" %))
              "fd" (pick "fd" #(store-bin profile "fd" #"-fd-\d" "fd" %))
              "grim" (pick "grim" #(store-bin profile "grim" #"-grim-\d" "grim" %))
