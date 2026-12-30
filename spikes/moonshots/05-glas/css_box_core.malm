@@ -3,8 +3,9 @@
 ;; Verified modularly (per-container / per-step Cassius decomposition) with Z3 via Malm.
 
 (defconst ^i32 FX-SCALE 64i32)
-(defconst ^i32 MAX-DIM 2097152i32)      ;; 32,768 px in 1/64 px
-(defconst ^i32 MAX-COORD 16777216i32)   ;; 262,144 px in 1/64 px
+(defconst ^i32 MAX-FLEX-FREE 2097152i32) ;; 32,768 px max horizontal flex free-space
+(defconst ^i32 MAX-DIM 16777216i32)     ;; 262,144 px in 1/64 px (8x raised; 24k px doc = 9.4%)
+(defconst ^i32 MAX-COORD 268435456i32)  ;; 4,194,304 px in 1/64 px (4.19M px scroll space)
 (defconst ^i32 MAX-INSET 65536i32)      ;; 1,024 px in 1/64 px (padding/margin/gap)
 (defconst ^i32 MAX-GROW 1000i32)        ;; flex-grow weight (scaled x100, e.g. 1.0 = 100)
 (defconst ^i32 MAX-TOTAL-GROW 65536i32) ;; sum of flex-grow weights in one flex line
@@ -100,7 +101,7 @@
 
 ;; 1. Clamping primitive: CSS min/max constraint resolution (min wins over max per CSS 2.1 §10.4).
 (defn ^:total ^:opaque ^i32 clamp-size [^i32 raw ^i32 min-v ^i32 max-v]
-  {:requires {:raw-bounded (and (>= raw -16777216i32) (<= raw 16777216i32))
+  {:requires {:raw-bounded (and (>= raw -536870912i32) (<= raw 536870912i32))
               :min-valid (and (>= min-v 0i32) (<= min-v MAX-DIM))
               :max-valid (and (>= max-v 0i32) (<= max-v MAX-DIM))}
    :ensures {:non-negative (>= % 0i32)
@@ -137,7 +138,7 @@
 ;; 3. Exact proportional flex-grow allocation for a single item (fixed-point, zero div-by-zero).
 ;;    Proves: share in [0, free-space] whenever 0 <= grow <= total-grow and total-grow > 0.
 (defn ^:total ^:opaque ^i32 flex-grow-share [^i32 free-space ^i32 grow ^i32 total-grow]
-  {:requires {:free-bounded (and (>= free-space 0i32) (<= free-space MAX-DIM))
+  {:requires {:free-bounded (and (>= free-space 0i32) (<= free-space MAX-FLEX-FREE))
               :grow-bounded (and (>= grow 0i32) (<= grow MAX-GROW))
               :total-bounded (and (>= total-grow 0i32) (<= total-grow MAX-TOTAL-GROW))}
    :ensures {:non-negative (>= % 0i32)
@@ -385,9 +386,10 @@
                         next-vis (if (< vis 64i32) (+ vis 1i32) 64i32)]
                     (recur (+ i 1usize) clamped-tb next-vis))))
               tb))
-          free-space (if (and (not allow-wrap) (> (. content :w) total-basis))
-                       (- (. content :w) total-basis)
-                       0i32)
+          raw-free (if (and (not allow-wrap) (> (. content :w) total-basis))
+                     (- (. content :w) total-basis)
+                     0i32)
+          free-space (if (> raw-free MAX-FLEX-FREE) MAX-FLEX-FREE raw-free)
           init-cur (FlexRowCursor (. content :x) (. content :y) 0i32 (. content :x) 0i32)]
       ;; Pass 2: distribute flex-grow share & place each item via verified layout-flex-row-step
       (loop [^usize i 0usize

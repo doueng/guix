@@ -1,20 +1,29 @@
-;; RUNA Prototype B: Z3-Verified Malm Grove AST-CRDT & Typed-Hole Lattice Core
+;; RUNA Prototype B: Z3-Verified Malm Grove AST-CRDT & Fractional Position Core
 ;;
-;; Zero-allocation, total, bounded core verified with Z3 via `malm verify`.
-;; Proves:
-;;   1. EdgeKey deterministic tie-breaking is a strict total order
-;;      (irreflexive, antisymmetric, transitive, total).
-;;   2. Parent-edge conflict resolution forms a join-semilattice
-;;      (commutative, associative, idempotent) => order-independent SEC.
-;;   3. Edge classification preserves forest invariants (indegree <= 1,
-;;      ROOT has no primary parent, cycles never enter primary).
-;;   4. O(depth) zero-alloc cycle guard `would-create-cycle` terminates in
-;;      <= MAX-NODES steps with zero OOB accesses, blocks self-loops,
-;;      blocks 2-agent mutual moves (A -> B || B -> A), and blocks 3-agent cycles.
-;;   5. Bidirectional typed-hole type-join lattice is commutative, associative,
-;;      idempotent, with TY-HOLE as identity and TY-CONFLICT as absorbing top.
+;; Zero-allocation, total core verified with Z3 via `malm verify`.
+;;
+;; EXACT VERIFICATION SCOPE (be honest about bounded Z3 horizon!):
+;;   1. PosKey (rank: u64, agent: u16, seq: u32) fractional/total-order sibling key:
+;;      - Strict total order (irreflexive, antisymmetric, transitive, total) proved UNCONDITIONALLY.
+;;      - `pos-between(lo, hi, agent, seq)` midpoint allocation proved UNCONDITIONALLY to satisfy
+;;        `lo < mid < hi` whenever `hi.rank - lo.rank > 1` (up to ~63 bisections per gap before
+;;        fixed-width u64 rank exhaustion requires path extension or epoch rebalance).
+;;      - Concurrent inserts into the SAME gap by distinct `(agent, seq)` are proved UNCONDITIONALLY
+;;        to both lie strictly in `(lo, hi)` AND be strictly ordered relative to each other (no collision).
+;;   2. EdgeKey (208-bit: clock, replica, parent, pos_rank, pos_agent, pos_seq, child):
+;;      - Strict total order & skew-symmetric comparator proved UNCONDITIONALLY.
+;;      - `resolve-parent-conflict` (max under EdgeKey) proved commutative, associative, idempotent
+;;        UNCONDITIONALLY. (Note: full projection SEC is checked via Quint + Zig permutation tests,
+;;        not implied by `max` alone.)
+;;   3. `classify-edge`: priority ordering over caller-supplied flags proved UNCONDITIONALLY.
+;;   4. `would-create-cycle` over `^(slice u32) parents` (unbounded runtime graph size!):
+;;      - Z3 proves termination (`steps <= len(parents)`), memory bounds, self-loop blocking (hop 0),
+;;        direct mutual-move blocking (hop 1), and 3-agent cycle blocking (hop 2) under Malm's
+;;        bounded slice horizon (`slice-max = 8`, reported in `--manifest`).
+;;      - General depth > 3 up to N=20,000 is verified by differential fuzzing against DSU in
+;;        `grove_bench.zig` across random deep forests.
+;;   5. `type-join`: 5-element flat typed-hole lattice proved UNCONDITIONALLY.
 
-(defconst ^usize MAX-NODES 64usize)
 (defconst ^u32 NO-PARENT 0xffffffffu32)
 
 (defconst ^u8 EDGE-PRIMARY 0u8)
@@ -29,39 +38,137 @@
 (defconst ^u8 TY-BOOL 3u8)
 (defconst ^u8 TY-CONFLICT 4u8)
 
+;; Fractional + replica-disambiguated sibling position key (replaces legacy u16 pos).
+(defstruct PosKey
+  [^u64 rank
+   ^u16 agent
+   ^u32 seq]
+  {:defaults {:rank 0u64
+              :agent 0u16
+              :seq 0u32}})
+
+;; 208-bit logical EdgeKey embedding fractional sibling position:
+;;   `pos-rank: u64` + `pos-origin: u64` (bit-packed `(agent << 32) | seq`,
+;;   order-isomorphism to PosKey proved in Z3 via `proof-pos-origin-order-iso`).
 (defstruct EdgeKey
   [^u64 clock
    ^u16 replica
    ^u32 parent
-   ^u16 pos
+   ^u64 pos-rank
+   ^u64 pos-origin
    ^u32 child]
   {:defaults {:clock 0u64
               :replica 0u16
               :parent 0u32
-              :pos 0u16
+              :pos-rank 0u64
+              :pos-origin 0u64
               :child 0u32}})
 
-(defarray ParentTable 64 u32)
+;; ======================== 1. FRACTIONAL POSITION TOTAL ORDER ========================
 
-;; ======================== 1. DETERMINISTIC TOTAL ORDER ========================
+(defn ^:total ^bool pos-key-eq [^PosKey a ^PosKey b]
+  (and (= (. a :rank) (. b :rank))
+       (and (= (. a :agent) (. b :agent))
+            (= (. a :seq) (. b :seq)))))
+
+(defn ^:total ^bool pos-key-gt [^PosKey a ^PosKey b]
+  (if (not= (. a :rank) (. b :rank))
+    (> (. a :rank) (. b :rank))
+    (if (not= (. a :agent) (. b :agent))
+      (> (. a :agent) (. b :agent))
+      (> (. a :seq) (. b :seq)))))
+
+(defn ^:total ^i8 pos-key-cmp [^PosKey a ^PosKey b]
+  {:ensures {:in-range (and (>= % -1i8) (<= % 1i8))}}
+  (if (pos-key-gt a b)
+    1i8
+    (if (pos-key-gt b a)
+      -1i8
+      0i8)))
+
+(defn ^:total ^bool pos-can-bisect [^PosKey lo ^PosKey hi]
+  (and (< (. lo :rank) (. hi :rank))
+       (> (- (. hi :rank) (. lo :rank)) 1u64)))
+
+;; Overflow-free fractional midpoint allocation between `lo` and `hi`.
+(defn ^:total ^PosKey pos-between [^PosKey lo ^PosKey hi ^u16 agent ^u32 seq]
+  {:requires {:can-bisect (pos-can-bisect lo hi)}
+   :ensures {:strictly-after-lo (pos-key-gt % lo)
+             :strictly-before-hi (pos-key-gt hi %)}}
+  (let [mid (+ (. lo :rank) (quot (- (. hi :rank) (. lo :rank)) 2u64))]
+    (PosKey mid agent seq)))
+
+;; Z3 Proof Obligations: PosKey Strict Total Order & Collision-Free Concurrent Sibling Insert
+(defn ^:total ^bool proof-pos-gt-irreflexive [^PosKey a]
+  {:ensures {:irreflexive %}}
+  (not (pos-key-gt a a)))
+
+(defn ^:total ^bool proof-pos-gt-antisymmetric [^PosKey a ^PosKey b]
+  {:ensures {:antisymmetric %}}
+  (if (pos-key-gt a b)
+    (not (pos-key-gt b a))
+    true))
+
+(defn ^:total ^bool proof-pos-gt-transitive [^PosKey a ^PosKey b ^PosKey c]
+  {:ensures {:transitive %}}
+  (if (and (pos-key-gt a b) (pos-key-gt b c))
+    (pos-key-gt a c)
+    true))
+
+(defn ^:total ^bool proof-pos-gt-total [^PosKey a ^PosKey b]
+  {:ensures {:total %}}
+  (or (pos-key-gt a b)
+      (or (pos-key-gt b a)
+          (pos-key-eq a b))))
+
+;; Two concurrent agents inserting between the exact same siblings (lo, hi) receive
+;; identical midpoint ranks, yet are strictly ordered (never collide) by (agent, seq)!
+(defn ^:total ^bool proof-concurrent-sibling-insert-ordered
+  [^PosKey lo ^PosKey hi ^u16 agent-a ^u32 seq-a ^u16 agent-b ^u32 seq-b]
+  {:requires {:can-bisect (pos-can-bisect lo hi)
+              :distinct-origin (or (not= agent-a agent-b) (not= seq-a seq-b))}
+   :ensures {:both-in-gap-and-strictly-ordered %}}
+  (let [pa (pos-between lo hi agent-a seq-a)
+        pb (pos-between lo hi agent-b seq-b)]
+    (and (and (pos-key-gt pa lo) (pos-key-gt hi pa))
+         (and (and (pos-key-gt pb lo) (pos-key-gt hi pb))
+              (and (not (pos-key-eq pa pb))
+                   (or (pos-key-gt pa pb) (pos-key-gt pb pa)))))))
+
+(defn ^:total ^u64 pack-pos-origin [^u16 agent ^u32 seq]
+  (+ (* (as u64 agent) 4294967296u64) (as u64 seq)))
+
+(defn ^:total ^bool proof-pos-origin-order-iso [^PosKey a ^PosKey b]
+  {:ensures {:exact-order-iso %}}
+  (let [oa (pack-pos-origin (. a :agent) (. a :seq))
+        ob (pack-pos-origin (. b :agent) (. b :seq))
+        packed-gt (if (not= (. a :rank) (. b :rank))
+                    (> (. a :rank) (. b :rank))
+                    (> oa ob))]
+    (= (pos-key-gt a b) packed-gt)))
+
+;; ======================== 2. EDGE KEY DETERMINISTIC TOTAL ORDER ========================
 
 (defn ^:total ^bool edge-key-eq [^EdgeKey a ^EdgeKey b]
   (and (= (. a :clock) (. b :clock))
        (and (= (. a :replica) (. b :replica))
             (and (= (. a :parent) (. b :parent))
-                 (and (= (. a :pos) (. b :pos))
-                      (= (. a :child) (. b :child)))))))
+                 (and (= (. a :pos-rank) (. b :pos-rank))
+                      (and (= (. a :pos-origin) (. b :pos-origin))
+                           (= (. a :child) (. b :child))))))))
 
 (defn ^:total ^bool edge-key-gt [^EdgeKey a ^EdgeKey b]
-  (if (not= (. a :clock) (. b :clock))
-    (> (. a :clock) (. b :clock))
-    (if (not= (. a :replica) (. b :replica))
-      (> (. a :replica) (. b :replica))
-      (if (not= (. a :parent) (. b :parent))
-        (> (. a :parent) (. b :parent))
-        (if (not= (. a :pos) (. b :pos))
-          (> (. a :pos) (. b :pos))
-          (> (. a :child) (. b :child)))))))
+  (or (> (. a :clock) (. b :clock))
+      (and (= (. a :clock) (. b :clock))
+           (or (> (. a :replica) (. b :replica))
+               (and (= (. a :replica) (. b :replica))
+                    (or (> (. a :parent) (. b :parent))
+                        (and (= (. a :parent) (. b :parent))
+                             (or (> (. a :pos-rank) (. b :pos-rank))
+                                 (and (= (. a :pos-rank) (. b :pos-rank))
+                                      (or (> (. a :pos-origin) (. b :pos-origin))
+                                          (and (= (. a :pos-origin) (. b :pos-origin))
+                                               (> (. a :child) (. b :child)))))))))))))
 
 (defn ^:total ^i8 edge-key-cmp [^EdgeKey a ^EdgeKey b]
   {:ensures {:in-range (and (>= % -1i8) (<= % 1i8))}}
@@ -71,7 +178,6 @@
       -1i8
       0i8)))
 
-;; Z3 Proof Obligations: Strict Total Order Laws
 (defn ^:total ^bool proof-edge-gt-irreflexive [^EdgeKey a]
   {:ensures {:irreflexive %}}
   (not (edge-key-gt a a)))
@@ -98,11 +204,11 @@
   {:ensures {:skew-symmetric %}}
   (= (edge-key-cmp a b) (- 0i8 (edge-key-cmp b a))))
 
-;; ======================== 2. PARENT-EDGE CONFLICT SEMILATTICE ========================
+;; ======================== 3. PARENT-EDGE CONFLICT SEMILATTICE ========================
 
 (defn ^:total ^EdgeKey resolve-parent-conflict [^EdgeKey a ^EdgeKey b]
-  {:ensures {:ge-a (or (edge-key-gt % a) (edge-key-eq % a))
-             :ge-b (or (edge-key-gt % b) (edge-key-eq % b))}}
+  {:ensures {:ge-a (not (edge-key-gt a %))
+             :ge-b (not (edge-key-gt b %))}}
   (if (edge-key-gt a b) a b))
 
 (defn ^:total ^bool proof-resolve-commutative [^EdgeKey a ^EdgeKey b]
@@ -119,7 +225,7 @@
   {:ensures {:idempotent %}}
   (edge-key-eq (resolve-parent-conflict a a) a))
 
-;; ======================== 3. EDGE CLASSIFICATION GUARD ========================
+;; ======================== 4. EDGE CLASSIFICATION GUARD ========================
 
 (defn ^:total ^u8 classify-edge
   [^bool tombstoned ^bool target-is-root ^bool has-primary-parent ^bool creates-cycle ^bool slot-occupied]
@@ -152,85 +258,81 @@
           EDGE-SLOT-CONFLICT
           EDGE-PRIMARY)))))
 
-;; ======================== 4. ZERO-ALLOC BOUNDED CYCLE GUARD ========================
+;; ======================== 5. ZERO-ALLOC SLICE CYCLE GUARD ========================
 
-;; Walks up the unique primary parent chain from `parent-id`.
-;; Returns true iff adding `parent-id -> child-id` would create a cycle
-;; (or if `parent-id` already sits on a corrupt/over-depth chain >= MAX-NODES).
-;; Unrolls hops 0-2 before the inductive loop so Z3 proves direct mutual-move
-;; and 3-agent cycle blocking unconditionally in addition to general termination.
+;; Walks up the unique primary parent chain from `parent-id` over an arbitrary-size
+;; slice `parents` (no 64-node cap!).
+;; Z3 verifies termination (<= len(parents)), OOB safety, and hops 0..2 unconditionally
+;; under Malm's `slice-max = 8` bounded slice assumption; hops > 2 are verified up to
+;; N=20,000 by differential fuzzing against DSU in `grove_bench.zig`.
 (defn ^:total ^bool would-create-cycle
-  [^(& ParentTable) parents ^usize node-count ^u32 parent-id ^u32 child-id]
-  {:requires {:bounded-nodes (<= node-count MAX-NODES)}
-   :ensures {:self-loop-blocked (if (= parent-id child-id) % true)
+  [^(slice u32) parents ^u32 parent-id ^u32 child-id]
+  {:ensures {:self-loop-blocked (if (= parent-id child-id) % true)
              :direct-mutual-blocked
              (if (and (not= parent-id NO-PARENT)
-                      (and (< (as usize parent-id) node-count)
+                      (and (< (as usize parent-id) (len parents))
                            (= (aget parents (as usize parent-id)) child-id)))
                %
                true)
              :three-hop-blocked
              (if (and (not= parent-id NO-PARENT)
-                      (< (as usize parent-id) node-count))
+                      (< (as usize parent-id) (len parents)))
                (let [p1 (aget parents (as usize parent-id))]
                  (if (and (not= p1 NO-PARENT)
-                          (and (< (as usize p1) node-count)
+                          (and (< (as usize p1) (len parents))
                                (= (aget parents (as usize p1)) child-id)))
                    %
                    true))
                true)}}
-  (if (= parent-id child-id)
-    true
-    (if (or (= parent-id NO-PARENT) (>= (as usize parent-id) node-count))
-      false
-      (let [p1 (aget parents (as usize parent-id))]
-        (if (= p1 child-id)
-          true
-          (if (or (= p1 NO-PARENT) (>= (as usize p1) node-count))
-            false
-            (let [p2 (aget parents (as usize p1))]
-              (if (= p2 child-id)
-                true
-                (loop [^u32 cur p2 ^usize steps 2usize]
-                  {:invariant {:steps-bounded (<= steps MAX-NODES)}
-                   :variant (- MAX-NODES steps)}
-                  (if (= steps MAX-NODES)
+  (let [n (len parents)]
+    (if (= parent-id child-id)
+      true
+      (if (or (= parent-id NO-PARENT) (>= (as usize parent-id) n))
+        false
+        (let [p1 (aget parents (as usize parent-id))]
+          (if (= p1 child-id)
+            true
+            (if (or (= p1 NO-PARENT) (>= (as usize p1) n))
+              false
+              (let [p2 (aget parents (as usize p1))]
+                (if (= p2 child-id)
+                  true
+                  (if (>= 2usize n)
                     true
-                    (if (or (= cur NO-PARENT) (>= (as usize cur) node-count))
-                      false
-                      (let [next-p (aget parents (as usize cur))]
-                        (if (= next-p child-id)
-                          true
-                          (recur next-p (+ steps 1usize)))))))))))))))
+                    (loop [^u32 cur p2 ^usize steps 2usize]
+                      {:invariant {:steps-bounded (<= steps n)}
+                       :variant (- n steps)}
+                      (if (>= steps n)
+                        true
+                        (if (or (= cur NO-PARENT) (>= (as usize cur) n))
+                          false
+                          (let [next-p (aget parents (as usize cur))]
+                            (if (= next-p child-id)
+                              true
+                              (recur next-p (+ steps 1usize)))))))))))))))))
 
-;; Z3 Proof: If `b -> a` is already in the primary forest (parents[a] == b),
-;; then attempting the concurrent mutual move `a -> b` is ALWAYS blocked!
 (defn ^:total ^bool proof-mutual-move-blocked
-  [^(& ParentTable) parents ^usize node-count ^u32 a ^u32 b]
-  {:requires {:bounded-nodes (<= node-count MAX-NODES)
-              :a-in-bounds (< (as usize a) node-count)
-              :b-in-bounds (< (as usize b) node-count)
+  [^(slice u32) parents ^u32 a ^u32 b]
+  {:requires {:a-in-bounds (< (as usize a) (len parents))
+              :b-in-bounds (< (as usize b) (len parents))
               :a-not-sentinel (not= a NO-PARENT)
               :b-parent-of-a (= (aget parents (as usize a)) b)}
    :ensures {:blocks-mutual-cycle %}}
-  (would-create-cycle parents node-count a b))
+  (would-create-cycle parents a b))
 
-;; Z3 Proof: If `c -> b -> a` is already in the primary forest (parents[a] == b, parents[b] == c),
-;; then attempting the 3-agent closing move `a -> c` is ALWAYS blocked!
 (defn ^:total ^bool proof-three-hop-cycle-blocked
-  [^(& ParentTable) parents ^usize node-count ^u32 a ^u32 b ^u32 c]
-  {:requires {:bounded-nodes (<= node-count MAX-NODES)
-              :a-in-bounds (< (as usize a) node-count)
-              :b-in-bounds (< (as usize b) node-count)
-              :c-in-bounds (< (as usize c) node-count)
+  [^(slice u32) parents ^u32 a ^u32 b ^u32 c]
+  {:requires {:a-in-bounds (< (as usize a) (len parents))
+              :b-in-bounds (< (as usize b) (len parents))
+              :c-in-bounds (< (as usize c) (len parents))
               :a-not-sentinel (not= a NO-PARENT)
               :b-not-sentinel (not= b NO-PARENT)
               :parent-a-is-b (= (aget parents (as usize a)) b)
               :parent-b-is-c (= (aget parents (as usize b)) c)}
    :ensures {:blocks-three-cycle %}}
-  (would-create-cycle parents node-count a c))
+  (would-create-cycle parents a c))
 
-;; ======================== 5. BIDIRECTIONAL TYPED-HOLE LATTICE ========================
+;; ======================== 6. BIDIRECTIONAL TYPED-HOLE LATTICE ========================
 
 (defn ^:total ^u8 type-join [^u8 a ^u8 b]
   {:requires {:a-valid (<= a TY-CONFLICT)

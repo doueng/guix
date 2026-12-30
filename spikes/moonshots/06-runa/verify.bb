@@ -13,14 +13,7 @@
 (def z3 (env-or "Z3" "/gnu/store/z58aam052rjj9fmzxq8rrfg1lhn3v1b5-z3-4.13.0/bin/z3"))
 (def snabb-bin (env-or "SNABB" "/gnu/store/7mrlh03s3dqjh011nqkyysqfi2xxqn20-snabb-0.5.0/bin/snabb"))
 (def quint (env-or "QUINT" "/gnu/store/46bgprhpxds4vll6zvw4y43hn0pwg49x-quint-0.34.0/bin/quint"))
-(def gcc (env-or "GCC" "/gnu/store/g7gzks9wzsnrkid81cvmx3q121h61gbz-gcc-14.3.0/bin/gcc"))
-(def glslang (env-or "GLSLANG" "/gnu/store/vwphkzrj8nilys085kdr634a3kivhd68-glslang-1.4.357.0/bin/glslangValidator"))
-(def objcopy (env-or "OBJCOPY" "/home/engstrand/.guix-home/profile/bin/objcopy"))
-(def objdump (env-or "OBJDUMP" "/home/engstrand/.guix-home/profile/bin/objdump"))
-(def llvm-objdump (env-or "LLVM_OBJDUMP" "/gnu/store/6x9z27z4b46l5vvqih6114yjmaz092z3-llvm-19.1.7/bin/llvm-objdump"))
-(def sqlite-lib (env-or "SQLITE_LIB" "/gnu/store/c3zrin1n8gk1kqnbanqaamfd4lyq0npj-sqlite-3.53.4/lib/libsqlite3.so.0"))
-(def py-bin (let [p (env-or "PYTHON3" "/gnu/store/4fiydi4cwbx94n1w147lyq8fmpc3xq8h-python-3.12.15/bin/python3")]
-              (if (fs/executable? p) p "python3")))
+(def taskset (env-or "TASKSET" "/run/current-system/profile/bin/taskset"))
 (def malm (env-or "MALM" (str repo-root "/projects/malm/bin/malm")))
 
 (def base-env
@@ -28,7 +21,6 @@
          {"MALM_ZIG" zig
           "MALM_Z3" z3
           "MALM_QUINT" quint
-          "SQLITE_LIB" sqlite-lib
           "PATH" (str (fs/parent snabb-bin) ":" (fs/parent zig) ":" (fs/parent z3) ":" (fs/parent quint) ":" (System/getenv "PATH"))}))
 
 (defn run!
@@ -41,22 +33,46 @@
        (System/exit (:exit res)))
      res)))
 
-(defn capture!
-  ([cmd] (capture! {} cmd))
-  ([opts cmd]
-   (apply p/sh (merge {:dir dir :extra-env base-env :continue true} opts) cmd)))
+(defn cleanup! []
+  (doseq [f ["grove_bench" "grove_bench_safe"]]
+    (fs/delete-if-exists (fs/path dir f)))
+  (doseq [d ["_apalache-out" "tmp"]]
+    (let [p (fs/path dir d)]
+      (when (fs/exists? p)
+        (fs/delete-tree p)))))
 
-(println "=== RUNA (Project 06) Grove AST-CRDT & Hazel Suite ===")
-(run! [quint "typecheck" "grove.qnt"])
-(run! [quint "test" "--main=grove" "grove.qnt"])
-(run! [quint "run" "--main=grove" "--max-steps=60" "--max-samples=3000" "--invariant=allInvariants" "--verbosity=1" "grove.qnt"])
-(doseq [obs ["obs_cycle_conflict_materialized" "obs_ref_conflict_materialized"
-             "obs_slot_conflict_materialized" "obs_divergent_order_converged"]]
-  (run! [quint "run" "--main=grove" "--max-steps=60" "--max-samples=1000" "--no-invariant" (str "--observation=" obs) "--verbosity=1" "grove.qnt"]))
-(run! [malm "verify" "grove_core.malm" "--fail-on-unknown" "--manifest"])
-(run! [malm "emit-module" "grove_core.malm" "-o" "grove_core_malm.zig" "--fmt"])
-(run! [zig "ast-check" "grove_core_malm.zig"])
-(run! [zig "build-exe" "-O" "ReleaseFast" "grove_bench.zig" "-femit-bin=grove_bench"])
-(run! ["./grove_bench"])
-(run! [snabb-bin "runa_proto.clj"])
-(println "ALL RUNA CHECKS PASSED")
+(try
+  (println "=== RUNA (Project 06) Grove AST-CRDT, Fractional PosKey & Moldable Suite ===")
+
+  ;; Prototype A: Quint typecheck, sequential order-independence tests, Apalache SMT BMC,
+  ;; and pinned-seed randomized simulation + 5 non-vacuous coverage observations.
+  (run! [quint "typecheck" "grove.qnt"])
+  (run! [quint "test" "--main=grove" "grove.qnt"])
+  (run! [quint "verify" "--main=grove_bmc" "--max-steps=4" "--invariant=bmcInvariants" "grove.qnt"])
+  (run! [quint "run" "--main=grove" "--seed=0x5edcf0f9db5628df" "--max-steps=60" "--max-samples=3000" "--invariant=allInvariants" "--verbosity=1" "grove.qnt"])
+  (doseq [[obs seed] [["obs_cycle_conflict_materialized" "0x17b1a5ac2c77843b"]
+                      ["obs_ref_conflict_materialized" "0xfa705d842e2a2db3"]
+                      ["obs_slot_conflict_materialized" "0x20f12f36b37edb62"]
+                      ["obs_divergent_order_converged" "0xd080cbc37771e3b5"]
+                      ["obs_concurrent_sibling_insert_clean" "0x42a1b2c3d4e5f607"]]]
+    (run! [quint "run" "--main=grove" (str "--seed=" seed) "--max-steps=60" "--max-samples=1000" "--no-invariant" (str "--observation=" obs) "--verbosity=1" "grove.qnt"]))
+
+  ;; Prototype B: Malm Z3 verification (34/34), formatted Zig emission, ReleaseSafe check,
+  ;; and ReleaseFast pinned Firestorm P-core deep-forest diff-fuzzer & full-pipeline benchmark
+  ;; (running BOTH Z3-verified Malm `would_create_cycle` and DSU side-by-side!).
+  (run! [malm "verify" "grove_core.malm" "--fail-on-unknown" "--manifest"])
+  (run! [malm "emit-module" "grove_core.malm" "-o" "grove_core_malm.zig" "--fmt"])
+  (run! [zig "ast-check" "grove_core_malm.zig"])
+  (run! [zig "build-exe" "-O" "ReleaseSafe" "grove_bench.zig" "-femit-bin=grove_bench_safe"])
+  (run! ["./grove_bench_safe"])
+  (run! [zig "build-exe" "-O" "ReleaseFast" "grove_bench.zig" "-femit-bin=grove_bench"])
+  (run! [taskset "-c" "4" "./grove_bench"])
+
+  ;; Prototype C: Lossless CST round-trip across ALL .malm & .clj files, real jj line vs word
+  ;; baseline, GumTree-style text-to-AST differ, adversarial capture + fractional sibling insert,
+  ;; negative typecheck + dual-branch slot-conflict eval, honest unrooted counts, snabb scaling,
+  ;; strict segel natives.zig-conformant micro_instrument.edn, and real jj log conflict audit.
+  (run! [snabb-bin "runa_proto.clj"])
+  (println "ALL RUNA CHECKS PASSED")
+  (finally
+    (cleanup!)))

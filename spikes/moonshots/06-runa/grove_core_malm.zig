@@ -140,7 +140,6 @@ inline fn msmoothstep(m__e0: f32, m__e1: f32, m__x: f32) f32 {
     const m__t = @max(@as(f32, 0.0), @min(@as(f32, 1.0), (m__x - m__e0) / (m__e1 - m__e0)));
     return m__t * m__t * (3.0 - 2.0 * m__t);
 }
-pub const MAX_NODES: usize = 64;
 pub const NO_PARENT: u32 = 4294967295;
 pub const EDGE_PRIMARY: u8 = 0;
 pub const EDGE_REF_CONFLICT: u8 = 1;
@@ -152,42 +151,39 @@ pub const TY_I32: u8 = 1;
 pub const TY_U64: u8 = 2;
 pub const TY_BOOL: u8 = 3;
 pub const TY_CONFLICT: u8 = 4;
+pub const PosKey = struct {
+    rank: u64 = 0,
+    agent: u16 = 0,
+    seq: u32 = 0,
+};
 pub const EdgeKey = struct {
     clock: u64 = 0,
     replica: u16 = 0,
     parent: u32 = 0,
-    pos: u16 = 0,
+    pos_rank: u64 = 0,
+    pos_origin: u64 = 0,
     child: u32 = 0,
 };
-pub const ParentTable = [64]u32;
-fn m_edge_key_eq_1(a_23: EdgeKey, b_24: EdgeKey) bool {
-    return (((a_23).clock == (b_24).clock) and (((a_23).replica == (b_24).replica) and (((a_23).parent == (b_24).parent) and (((a_23).pos == (b_24).pos) and ((a_23).child == (b_24).child)))));
+fn m_pos_key_eq_1(a_35: PosKey, b_36: PosKey) bool {
+    return (((a_35).rank == (b_36).rank) and (((a_35).agent == (b_36).agent) and ((a_35).seq == (b_36).seq)));
 }
-fn m_edge_key_gt_2(a_26: EdgeKey, b_27: EdgeKey) bool {
-    if (((a_26).clock != (b_27).clock)) {
-        return ((a_26).clock > (b_27).clock);
+fn m_pos_key_gt_2(a_38: PosKey, b_39: PosKey) bool {
+    if (((a_38).rank != (b_39).rank)) {
+        return ((a_38).rank > (b_39).rank);
     } else {
-        if (((a_26).replica != (b_27).replica)) {
-            return ((a_26).replica > (b_27).replica);
+        if (((a_38).agent != (b_39).agent)) {
+            return ((a_38).agent > (b_39).agent);
         } else {
-            if (((a_26).parent != (b_27).parent)) {
-                return ((a_26).parent > (b_27).parent);
-            } else {
-                if (((a_26).pos != (b_27).pos)) {
-                    return ((a_26).pos > (b_27).pos);
-                } else {
-                    return ((a_26).child > (b_27).child);
-                }
-            }
+            return ((a_38).seq > (b_39).seq);
         }
     }
 }
-fn m_edge_key_cmp_3(a_29: EdgeKey, b_30: EdgeKey) i8 {
-    const ret_31: i8 = blk1: {
-        if (m_edge_key_gt_2(a_29, b_30)) {
+fn m_pos_key_cmp_3(a_41: PosKey, b_42: PosKey) i8 {
+    const ret_43: i8 = blk1: {
+        if (m_pos_key_gt_2(a_41, b_42)) {
             break :blk1 rt(i8, 1);
         } else {
-            if (m_edge_key_gt_2(b_30, a_29)) {
+            if (m_pos_key_gt_2(b_42, a_41)) {
                 break :blk1 rt(i8, -1);
             } else {
                 break :blk1 rt(i8, 0);
@@ -195,197 +191,321 @@ fn m_edge_key_cmp_3(a_29: EdgeKey, b_30: EdgeKey) i8 {
         }
     };
     if (comptime safe_mode) {
-        if (!(((ret_31 >= rt(i8, -1)) and (ret_31 <= rt(i8, 1))))) @panic("postcondition failed");
+        if (!(((ret_43 >= rt(i8, -1)) and (ret_43 <= rt(i8, 1))))) @panic("postcondition failed");
     }
-    return ret_31;
+    return ret_43;
 }
-fn m_proof_edge_gt_irreflexive_4(a_32: EdgeKey) bool {
-    const ret_33: bool = blk2: {
-        break :blk2 !m_edge_key_gt_2(a_32, a_32);
-    };
+fn m_pos_can_bisect_4(lo_44: PosKey, hi_45: PosKey) bool {
+    return (((lo_44).rank < (hi_45).rank) and (((hi_45).rank - (lo_44).rank) > rt(u64, 1)));
+}
+fn m_pos_between_5(lo_47: PosKey, hi_48: PosKey, agent_49: u16, seq_50: u32) PosKey {
     if (comptime safe_mode) {
-        if (!(ret_33)) @panic("postcondition failed");
+        if (!(m_pos_can_bisect_4(lo_47, hi_48))) @panic("precondition failed");
     }
-    return ret_33;
-}
-fn m_proof_edge_gt_antisymmetric_5(a_34: EdgeKey, b_35: EdgeKey) bool {
-    const ret_36: bool = blk3: {
-        if (m_edge_key_gt_2(a_34, b_35)) {
-            break :blk3 !m_edge_key_gt_2(b_35, a_34);
-        } else {
-            break :blk3 rt(bool, true);
+    const ret_51: PosKey = blk2: {
+        {
+            const mid_52: u64 = ((lo_47).rank + @divTrunc(((hi_48).rank - (lo_47).rank), rt(u64, 2)));
+            break :blk2 PosKey{ .rank = mid_52, .agent = agent_49, .seq = seq_50 };
         }
     };
     if (comptime safe_mode) {
-        if (!(ret_36)) @panic("postcondition failed");
+        if (!(m_pos_key_gt_2(ret_51, lo_47))) @panic("postcondition failed");
+        if (!(m_pos_key_gt_2(hi_48, ret_51))) @panic("postcondition failed");
     }
-    return ret_36;
+    return ret_51;
 }
-fn m_proof_edge_gt_transitive_6(a_37: EdgeKey, b_38: EdgeKey, c_39: EdgeKey) bool {
-    const ret_40: bool = blk4: {
-        if ((m_edge_key_gt_2(a_37, b_38) and m_edge_key_gt_2(b_38, c_39))) {
-            break :blk4 m_edge_key_gt_2(a_37, c_39);
+fn m_proof_pos_gt_irreflexive_6(a_53: PosKey) bool {
+    const ret_54: bool = blk3: {
+        break :blk3 !m_pos_key_gt_2(a_53, a_53);
+    };
+    if (comptime safe_mode) {
+        if (!(ret_54)) @panic("postcondition failed");
+    }
+    return ret_54;
+}
+fn m_proof_pos_gt_antisymmetric_7(a_55: PosKey, b_56: PosKey) bool {
+    const ret_57: bool = blk4: {
+        if (m_pos_key_gt_2(a_55, b_56)) {
+            break :blk4 !m_pos_key_gt_2(b_56, a_55);
         } else {
             break :blk4 rt(bool, true);
         }
     };
     if (comptime safe_mode) {
-        if (!(ret_40)) @panic("postcondition failed");
+        if (!(ret_57)) @panic("postcondition failed");
     }
-    return ret_40;
+    return ret_57;
 }
-fn m_proof_edge_gt_total_7(a_41: EdgeKey, b_42: EdgeKey) bool {
-    const ret_43: bool = blk5: {
-        break :blk5 (m_edge_key_gt_2(a_41, b_42) or (m_edge_key_gt_2(b_42, a_41) or m_edge_key_eq_1(a_41, b_42)));
-    };
-    if (comptime safe_mode) {
-        if (!(ret_43)) @panic("postcondition failed");
-    }
-    return ret_43;
-}
-fn m_proof_cmp_skew_symmetric_8(a_44: EdgeKey, b_45: EdgeKey) bool {
-    const ret_46: bool = blk6: {
-        break :blk6 (m_edge_key_cmp_3(a_44, b_45) == (rt(i8, 0) - m_edge_key_cmp_3(b_45, a_44)));
-    };
-    if (comptime safe_mode) {
-        if (!(ret_46)) @panic("postcondition failed");
-    }
-    return ret_46;
-}
-fn m_resolve_parent_conflict_9(a_47: EdgeKey, b_48: EdgeKey) EdgeKey {
-    const ret_49: EdgeKey = blk7: {
-        if (m_edge_key_gt_2(a_47, b_48)) {
-            break :blk7 a_47;
+fn m_proof_pos_gt_transitive_8(a_58: PosKey, b_59: PosKey, c_60: PosKey) bool {
+    const ret_61: bool = blk5: {
+        if ((m_pos_key_gt_2(a_58, b_59) and m_pos_key_gt_2(b_59, c_60))) {
+            break :blk5 m_pos_key_gt_2(a_58, c_60);
         } else {
-            break :blk7 b_48;
+            break :blk5 rt(bool, true);
         }
     };
     if (comptime safe_mode) {
-        if (!((m_edge_key_gt_2(ret_49, a_47) or m_edge_key_eq_1(ret_49, a_47)))) @panic("postcondition failed");
-        if (!((m_edge_key_gt_2(ret_49, b_48) or m_edge_key_eq_1(ret_49, b_48)))) @panic("postcondition failed");
+        if (!(ret_61)) @panic("postcondition failed");
     }
-    return ret_49;
+    return ret_61;
 }
-fn m_proof_resolve_commutative_10(a_50: EdgeKey, b_51: EdgeKey) bool {
-    const ret_52: bool = blk8: {
-        break :blk8 m_edge_key_eq_1(m_resolve_parent_conflict_9(a_50, b_51), m_resolve_parent_conflict_9(b_51, a_50));
+fn m_proof_pos_gt_total_9(a_62: PosKey, b_63: PosKey) bool {
+    const ret_64: bool = blk6: {
+        break :blk6 (m_pos_key_gt_2(a_62, b_63) or (m_pos_key_gt_2(b_63, a_62) or m_pos_key_eq_1(a_62, b_63)));
     };
     if (comptime safe_mode) {
-        if (!(ret_52)) @panic("postcondition failed");
+        if (!(ret_64)) @panic("postcondition failed");
     }
-    return ret_52;
+    return ret_64;
 }
-fn m_proof_resolve_associative_11(a_53: EdgeKey, b_54: EdgeKey, c_55: EdgeKey) bool {
-    const ret_56: bool = blk9: {
-        break :blk9 m_edge_key_eq_1(m_resolve_parent_conflict_9(m_resolve_parent_conflict_9(a_53, b_54), c_55), m_resolve_parent_conflict_9(a_53, m_resolve_parent_conflict_9(b_54, c_55)));
+fn m_proof_concurrent_sibling_insert_ordered_10(lo_65: PosKey, hi_66: PosKey, agent_a_67: u16, seq_a_68: u32, agent_b_69: u16, seq_b_70: u32) bool {
+    if (comptime safe_mode) {
+        if (!(m_pos_can_bisect_4(lo_65, hi_66))) @panic("precondition failed");
+        if (!(((agent_a_67 != agent_b_69) or (seq_a_68 != seq_b_70)))) @panic("precondition failed");
+    }
+    const ret_71: bool = blk7: {
+        {
+            const pa_72: PosKey = m_pos_between_5(lo_65, hi_66, agent_a_67, seq_a_68);
+            const pb_73: PosKey = m_pos_between_5(lo_65, hi_66, agent_b_69, seq_b_70);
+            break :blk7 ((m_pos_key_gt_2(pa_72, lo_65) and m_pos_key_gt_2(hi_66, pa_72)) and ((m_pos_key_gt_2(pb_73, lo_65) and m_pos_key_gt_2(hi_66, pb_73)) and (!m_pos_key_eq_1(pa_72, pb_73) and (m_pos_key_gt_2(pa_72, pb_73) or m_pos_key_gt_2(pb_73, pa_72)))));
+        }
     };
     if (comptime safe_mode) {
-        if (!(ret_56)) @panic("postcondition failed");
+        if (!(ret_71)) @panic("postcondition failed");
     }
-    return ret_56;
+    return ret_71;
 }
-fn m_proof_resolve_idempotent_12(a_57: EdgeKey) bool {
-    const ret_58: bool = blk10: {
-        break :blk10 m_edge_key_eq_1(m_resolve_parent_conflict_9(a_57, a_57), a_57);
+fn m_pack_pos_origin_11(agent_74: u16, seq_75: u32) u64 {
+    return ((@as(u64, @intCast(agent_74)) * rt(u64, 4294967296)) + @as(u64, @intCast(seq_75)));
+}
+fn m_proof_pos_origin_order_iso_12(a_77: PosKey, b_78: PosKey) bool {
+    const ret_79: bool = blk8: {
+        {
+            const oa_80: u64 = m_pack_pos_origin_11((a_77).agent, (a_77).seq);
+            const ob_81: u64 = m_pack_pos_origin_11((b_78).agent, (b_78).seq);
+            const packed_gt_82: bool = (if (((a_77).rank != (b_78).rank)) ((a_77).rank > (b_78).rank) else (oa_80 > ob_81));
+            break :blk8 (m_pos_key_gt_2(a_77, b_78) == packed_gt_82);
+        }
     };
     if (comptime safe_mode) {
-        if (!(ret_58)) @panic("postcondition failed");
+        if (!(ret_79)) @panic("postcondition failed");
     }
-    return ret_58;
+    return ret_79;
 }
-fn m_classify_edge_13(tombstoned_59: bool, target_is_root_60: bool, has_primary_parent_61: bool, creates_cycle_62: bool, slot_occupied_63: bool) u8 {
-    const ret_64: u8 = blk11: {
-        if (tombstoned_59) {
-            break :blk11 rt(u8, 4);
+fn m_edge_key_eq_13(a_83: EdgeKey, b_84: EdgeKey) bool {
+    return (((a_83).clock == (b_84).clock) and (((a_83).replica == (b_84).replica) and (((a_83).parent == (b_84).parent) and (((a_83).pos_rank == (b_84).pos_rank) and (((a_83).pos_origin == (b_84).pos_origin) and ((a_83).child == (b_84).child))))));
+}
+fn m_edge_key_gt_14(a_86: EdgeKey, b_87: EdgeKey) bool {
+    return (((a_86).clock > (b_87).clock) or (((a_86).clock == (b_87).clock) and (((a_86).replica > (b_87).replica) or (((a_86).replica == (b_87).replica) and (((a_86).parent > (b_87).parent) or (((a_86).parent == (b_87).parent) and (((a_86).pos_rank > (b_87).pos_rank) or (((a_86).pos_rank == (b_87).pos_rank) and (((a_86).pos_origin > (b_87).pos_origin) or (((a_86).pos_origin == (b_87).pos_origin) and ((a_86).child > (b_87).child)))))))))));
+}
+fn m_edge_key_cmp_15(a_89: EdgeKey, b_90: EdgeKey) i8 {
+    const ret_91: i8 = blk9: {
+        if (m_edge_key_gt_14(a_89, b_90)) {
+            break :blk9 rt(i8, 1);
         } else {
-            if ((target_is_root_60 or has_primary_parent_61)) {
-                break :blk11 rt(u8, 1);
+            if (m_edge_key_gt_14(b_90, a_89)) {
+                break :blk9 rt(i8, -1);
             } else {
-                if (creates_cycle_62) {
-                    break :blk11 rt(u8, 2);
+                break :blk9 rt(i8, 0);
+            }
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(((ret_91 >= rt(i8, -1)) and (ret_91 <= rt(i8, 1))))) @panic("postcondition failed");
+    }
+    return ret_91;
+}
+fn m_proof_edge_gt_irreflexive_16(a_92: EdgeKey) bool {
+    const ret_93: bool = blk10: {
+        break :blk10 !m_edge_key_gt_14(a_92, a_92);
+    };
+    if (comptime safe_mode) {
+        if (!(ret_93)) @panic("postcondition failed");
+    }
+    return ret_93;
+}
+fn m_proof_edge_gt_antisymmetric_17(a_94: EdgeKey, b_95: EdgeKey) bool {
+    const ret_96: bool = blk11: {
+        if (m_edge_key_gt_14(a_94, b_95)) {
+            break :blk11 !m_edge_key_gt_14(b_95, a_94);
+        } else {
+            break :blk11 rt(bool, true);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(ret_96)) @panic("postcondition failed");
+    }
+    return ret_96;
+}
+fn m_proof_edge_gt_transitive_18(a_97: EdgeKey, b_98: EdgeKey, c_99: EdgeKey) bool {
+    const ret_100: bool = blk12: {
+        if ((m_edge_key_gt_14(a_97, b_98) and m_edge_key_gt_14(b_98, c_99))) {
+            break :blk12 m_edge_key_gt_14(a_97, c_99);
+        } else {
+            break :blk12 rt(bool, true);
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(ret_100)) @panic("postcondition failed");
+    }
+    return ret_100;
+}
+fn m_proof_edge_gt_total_19(a_101: EdgeKey, b_102: EdgeKey) bool {
+    const ret_103: bool = blk13: {
+        break :blk13 (m_edge_key_gt_14(a_101, b_102) or (m_edge_key_gt_14(b_102, a_101) or m_edge_key_eq_13(a_101, b_102)));
+    };
+    if (comptime safe_mode) {
+        if (!(ret_103)) @panic("postcondition failed");
+    }
+    return ret_103;
+}
+fn m_proof_cmp_skew_symmetric_20(a_104: EdgeKey, b_105: EdgeKey) bool {
+    const ret_106: bool = blk14: {
+        break :blk14 (m_edge_key_cmp_15(a_104, b_105) == (rt(i8, 0) - m_edge_key_cmp_15(b_105, a_104)));
+    };
+    if (comptime safe_mode) {
+        if (!(ret_106)) @panic("postcondition failed");
+    }
+    return ret_106;
+}
+fn m_resolve_parent_conflict_21(a_107: EdgeKey, b_108: EdgeKey) EdgeKey {
+    const ret_109: EdgeKey = blk15: {
+        if (m_edge_key_gt_14(a_107, b_108)) {
+            break :blk15 a_107;
+        } else {
+            break :blk15 b_108;
+        }
+    };
+    if (comptime safe_mode) {
+        if (!(!m_edge_key_gt_14(a_107, ret_109))) @panic("postcondition failed");
+        if (!(!m_edge_key_gt_14(b_108, ret_109))) @panic("postcondition failed");
+    }
+    return ret_109;
+}
+fn m_proof_resolve_commutative_22(a_110: EdgeKey, b_111: EdgeKey) bool {
+    const ret_112: bool = blk16: {
+        break :blk16 m_edge_key_eq_13(m_resolve_parent_conflict_21(a_110, b_111), m_resolve_parent_conflict_21(b_111, a_110));
+    };
+    if (comptime safe_mode) {
+        if (!(ret_112)) @panic("postcondition failed");
+    }
+    return ret_112;
+}
+fn m_proof_resolve_associative_23(a_113: EdgeKey, b_114: EdgeKey, c_115: EdgeKey) bool {
+    const ret_116: bool = blk17: {
+        break :blk17 m_edge_key_eq_13(m_resolve_parent_conflict_21(m_resolve_parent_conflict_21(a_113, b_114), c_115), m_resolve_parent_conflict_21(a_113, m_resolve_parent_conflict_21(b_114, c_115)));
+    };
+    if (comptime safe_mode) {
+        if (!(ret_116)) @panic("postcondition failed");
+    }
+    return ret_116;
+}
+fn m_proof_resolve_idempotent_24(a_117: EdgeKey) bool {
+    const ret_118: bool = blk18: {
+        break :blk18 m_edge_key_eq_13(m_resolve_parent_conflict_21(a_117, a_117), a_117);
+    };
+    if (comptime safe_mode) {
+        if (!(ret_118)) @panic("postcondition failed");
+    }
+    return ret_118;
+}
+fn m_classify_edge_25(tombstoned_119: bool, target_is_root_120: bool, has_primary_parent_121: bool, creates_cycle_122: bool, slot_occupied_123: bool) u8 {
+    const ret_124: u8 = blk19: {
+        if (tombstoned_119) {
+            break :blk19 rt(u8, 4);
+        } else {
+            if ((target_is_root_120 or has_primary_parent_121)) {
+                break :blk19 rt(u8, 1);
+            } else {
+                if (creates_cycle_122) {
+                    break :blk19 rt(u8, 2);
                 } else {
-                    if (slot_occupied_63) {
-                        break :blk11 rt(u8, 3);
+                    if (slot_occupied_123) {
+                        break :blk19 rt(u8, 3);
                     } else {
-                        break :blk11 rt(u8, 0);
+                        break :blk19 rt(u8, 0);
                     }
                 }
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((ret_64 <= rt(u8, 4)))) @panic("postcondition failed");
-        if (!((if (tombstoned_59) (ret_64 == rt(u8, 4)) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!tombstoned_59 and target_is_root_60)) (ret_64 == rt(u8, 1)) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!tombstoned_59 and has_primary_parent_61)) (ret_64 == rt(u8, 1)) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!tombstoned_59 and (!target_is_root_60 and (!has_primary_parent_61 and creates_cycle_62)))) (ret_64 == rt(u8, 2)) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if ((!tombstoned_59 and (!target_is_root_60 and (!has_primary_parent_61 and (!creates_cycle_62 and slot_occupied_63))))) (ret_64 == rt(u8, 3)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((ret_124 <= rt(u8, 4)))) @panic("postcondition failed");
+        if (!((if (tombstoned_119) (ret_124 == rt(u8, 4)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!tombstoned_119 and target_is_root_120)) (ret_124 == rt(u8, 1)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!tombstoned_119 and has_primary_parent_121)) (ret_124 == rt(u8, 1)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!tombstoned_119 and (!target_is_root_120 and (!has_primary_parent_121 and creates_cycle_122)))) (ret_124 == rt(u8, 2)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!tombstoned_119 and (!target_is_root_120 and (!has_primary_parent_121 and (!creates_cycle_122 and slot_occupied_123))))) (ret_124 == rt(u8, 3)) else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_64;
+    return ret_124;
 }
-fn m_would_create_cycle_14(parents_65: *const ParentTable, node_count_66: usize, parent_id_67: u32, child_id_68: u32) bool {
-    if (comptime safe_mode) {
-        if (!((node_count_66 <= rt(usize, 64)))) @panic("precondition failed");
-    }
-    const ret_69: bool = blk12: {
-        if ((parent_id_67 == child_id_68)) {
-            break :blk12 rt(bool, true);
-        } else {
-            if (((parent_id_67 == rt(u32, 4294967295)) or (@as(usize, @intCast(parent_id_67)) >= node_count_66))) {
-                break :blk12 rt(bool, false);
+fn m_would_create_cycle_26(parents_125: []const u32, parent_id_126: u32, child_id_127: u32) bool {
+    const ret_128: bool = blk20: {
+        {
+            const n_130: usize = @as(usize, (parents_125).len);
+            if ((parent_id_126 == child_id_127)) {
+                break :blk20 rt(bool, true);
             } else {
-                {
-                    const p1_71: u32 = maget(&(parents_65.*), @as(usize, @intCast(parent_id_67)));
-                    if ((p1_71 == child_id_68)) {
-                        break :blk12 rt(bool, true);
-                    } else {
-                        if (((p1_71 == rt(u32, 4294967295)) or (@as(usize, @intCast(p1_71)) >= node_count_66))) {
-                            break :blk12 rt(bool, false);
+                if (((parent_id_126 == rt(u32, 4294967295)) or (@as(usize, @intCast(parent_id_126)) >= n_130))) {
+                    break :blk20 rt(bool, false);
+                } else {
+                    {
+                        const p1_131: u32 = msget(parents_125, @as(usize, @intCast(parent_id_126)));
+                        if ((p1_131 == child_id_127)) {
+                            break :blk20 rt(bool, true);
                         } else {
-                            {
-                                const p2_72: u32 = maget(&(parents_65.*), @as(usize, @intCast(p1_71)));
-                                if ((p2_72 == child_id_68)) {
-                                    break :blk12 rt(bool, true);
-                                } else {
-                                    {
-                                        var cur_73: u32 = p2_72;
-                                        _ = &cur_73;
-                                        var steps_74: usize = rt(usize, 2);
-                                        _ = &steps_74;
-                                        if (comptime safe_mode) {
-                                            if (!((steps_74 <= rt(usize, 64)))) @panic("loop invariant failed");
-                                        }
-                                        var _bd75: usize = if (comptime safe_mode) (rt(usize, 64) - steps_74) else 0;
-                                        _ = &_bd75;
-                                        if (comptime safe_mode) {
-                                            if (mneg(_bd75)) @panic("loop bound exceeded");
-                                        }
-                                        lp75: while (true) {
-                                            if ((steps_74 == rt(usize, 64))) {
-                                                break :blk12 rt(bool, true);
-                                            } else {
-                                                if (((cur_73 == rt(u32, 4294967295)) or (@as(usize, @intCast(cur_73)) >= node_count_66))) {
-                                                    break :blk12 rt(bool, false);
-                                                } else {
-                                                    {
-                                                        const next_p_76: u32 = maget(&(parents_65.*), @as(usize, @intCast(cur_73)));
-                                                        if ((next_p_76 == child_id_68)) {
-                                                            break :blk12 rt(bool, true);
+                            if (((p1_131 == rt(u32, 4294967295)) or (@as(usize, @intCast(p1_131)) >= n_130))) {
+                                break :blk20 rt(bool, false);
+                            } else {
+                                {
+                                    const p2_132: u32 = msget(parents_125, @as(usize, @intCast(p1_131)));
+                                    if ((p2_132 == child_id_127)) {
+                                        break :blk20 rt(bool, true);
+                                    } else {
+                                        if ((rt(usize, 2) >= n_130)) {
+                                            break :blk20 rt(bool, true);
+                                        } else {
+                                            {
+                                                var cur_133: u32 = p2_132;
+                                                _ = &cur_133;
+                                                var steps_134: usize = rt(usize, 2);
+                                                _ = &steps_134;
+                                                if (comptime safe_mode) {
+                                                    if (!((steps_134 <= n_130))) @panic("loop invariant failed");
+                                                }
+                                                var _bd135: usize = if (comptime safe_mode) (n_130 - steps_134) else 0;
+                                                _ = &_bd135;
+                                                if (comptime safe_mode) {
+                                                    if (mneg(_bd135)) @panic("loop bound exceeded");
+                                                }
+                                                lp135: while (true) {
+                                                    if ((steps_134 >= n_130)) {
+                                                        break :blk20 rt(bool, true);
+                                                    } else {
+                                                        if (((cur_133 == rt(u32, 4294967295)) or (@as(usize, @intCast(cur_133)) >= n_130))) {
+                                                            break :blk20 rt(bool, false);
                                                         } else {
                                                             {
-                                                                const t75_0 = next_p_76;
-                                                                const t75_1 = (steps_74 + rt(usize, 1));
-                                                                cur_73 = t75_0;
-                                                                steps_74 = t75_1;
-                                                                if (comptime safe_mode) {
-                                                                    if (!((steps_74 <= rt(usize, 64)))) @panic("loop invariant failed");
+                                                                const next_p_136: u32 = msget(parents_125, @as(usize, @intCast(cur_133)));
+                                                                if ((next_p_136 == child_id_127)) {
+                                                                    break :blk20 rt(bool, true);
+                                                                } else {
+                                                                    {
+                                                                        const t135_0 = next_p_136;
+                                                                        const t135_1 = (steps_134 + rt(usize, 1));
+                                                                        cur_133 = t135_0;
+                                                                        steps_134 = t135_1;
+                                                                        if (comptime safe_mode) {
+                                                                            if (!((steps_134 <= n_130))) @panic("loop invariant failed");
+                                                                        }
+                                                                        if (comptime safe_mode) {
+                                                                            const _nb135 = (n_130 - steps_134);
+                                                                            if (mneg(_nb135) or _nb135 >= _bd135) @panic("loop bound exceeded");
+                                                                            _bd135 = _nb135;
+                                                                        }
+                                                                        continue :lp135;
+                                                                    }
                                                                 }
-                                                                if (comptime safe_mode) {
-                                                                    const _nb75 = (rt(usize, 64) - steps_74);
-                                                                    if (mneg(_nb75) or _nb75 >= _bd75) @panic("loop bound exceeded");
-                                                                    _bd75 = _nb75;
-                                                                }
-                                                                continue :lp75;
                                                             }
                                                         }
                                                     }
@@ -402,163 +522,173 @@ fn m_would_create_cycle_14(parents_65: *const ParentTable, node_count_66: usize,
         }
     };
     if (comptime safe_mode) {
-        if (!((if ((parent_id_67 == child_id_68)) ret_69 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if (((parent_id_67 != rt(u32, 4294967295)) and ((@as(usize, @intCast(parent_id_67)) < node_count_66) and (maget(&(parents_65.*), @as(usize, @intCast(parent_id_67))) == child_id_68)))) ret_69 else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if (((parent_id_67 != rt(u32, 4294967295)) and (@as(usize, @intCast(parent_id_67)) < node_count_66))) blk13: {
+        if (!((if ((parent_id_126 == child_id_127)) ret_128 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (((parent_id_126 != rt(u32, 4294967295)) and ((@as(usize, @intCast(parent_id_126)) < @as(usize, (parents_125).len)) and (msget(parents_125, @as(usize, @intCast(parent_id_126))) == child_id_127)))) ret_128 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (((parent_id_126 != rt(u32, 4294967295)) and (@as(usize, @intCast(parent_id_126)) < @as(usize, (parents_125).len)))) blk21: {
             {
-                const p1_70: u32 = maget(&(parents_65.*), @as(usize, @intCast(parent_id_67)));
-                if (((p1_70 != rt(u32, 4294967295)) and ((@as(usize, @intCast(p1_70)) < node_count_66) and (maget(&(parents_65.*), @as(usize, @intCast(p1_70))) == child_id_68)))) {
-                    break :blk13 ret_69;
+                const p1_129: u32 = msget(parents_125, @as(usize, @intCast(parent_id_126)));
+                if (((p1_129 != rt(u32, 4294967295)) and ((@as(usize, @intCast(p1_129)) < @as(usize, (parents_125).len)) and (msget(parents_125, @as(usize, @intCast(p1_129))) == child_id_127)))) {
+                    break :blk21 ret_128;
                 } else {
-                    break :blk13 rt(bool, true);
+                    break :blk21 rt(bool, true);
                 }
             }
         } else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_69;
+    return ret_128;
 }
-fn m_proof_mutual_move_blocked_15(parents_77: *const ParentTable, node_count_78: usize, a_79: u32, b_80: u32) bool {
+fn m_proof_mutual_move_blocked_27(parents_137: []const u32, a_138: u32, b_139: u32) bool {
     if (comptime safe_mode) {
-        if (!((node_count_78 <= rt(usize, 64)))) @panic("precondition failed");
-        if (!((@as(usize, @intCast(a_79)) < node_count_78))) @panic("precondition failed");
-        if (!((@as(usize, @intCast(b_80)) < node_count_78))) @panic("precondition failed");
-        if (!((a_79 != rt(u32, 4294967295)))) @panic("precondition failed");
-        if (!((maget(&(parents_77.*), @as(usize, @intCast(a_79))) == b_80))) @panic("precondition failed");
+        if (!((@as(usize, @intCast(a_138)) < @as(usize, (parents_137).len)))) @panic("precondition failed");
+        if (!((@as(usize, @intCast(b_139)) < @as(usize, (parents_137).len)))) @panic("precondition failed");
+        if (!((a_138 != rt(u32, 4294967295)))) @panic("precondition failed");
+        if (!((msget(parents_137, @as(usize, @intCast(a_138))) == b_139))) @panic("precondition failed");
     }
-    const ret_81: bool = blk14: {
-        break :blk14 m_would_create_cycle_14(parents_77, node_count_78, a_79, b_80);
+    const ret_140: bool = blk22: {
+        break :blk22 m_would_create_cycle_26(parents_137, a_138, b_139);
     };
     if (comptime safe_mode) {
-        if (!(ret_81)) @panic("postcondition failed");
+        if (!(ret_140)) @panic("postcondition failed");
     }
-    return ret_81;
+    return ret_140;
 }
-fn m_proof_three_hop_cycle_blocked_16(parents_82: *const ParentTable, node_count_83: usize, a_84: u32, b_85: u32, c_86: u32) bool {
+fn m_proof_three_hop_cycle_blocked_28(parents_141: []const u32, a_142: u32, b_143: u32, c_144: u32) bool {
     if (comptime safe_mode) {
-        if (!((node_count_83 <= rt(usize, 64)))) @panic("precondition failed");
-        if (!((@as(usize, @intCast(a_84)) < node_count_83))) @panic("precondition failed");
-        if (!((@as(usize, @intCast(b_85)) < node_count_83))) @panic("precondition failed");
-        if (!((@as(usize, @intCast(c_86)) < node_count_83))) @panic("precondition failed");
-        if (!((a_84 != rt(u32, 4294967295)))) @panic("precondition failed");
-        if (!((b_85 != rt(u32, 4294967295)))) @panic("precondition failed");
-        if (!((maget(&(parents_82.*), @as(usize, @intCast(a_84))) == b_85))) @panic("precondition failed");
-        if (!((maget(&(parents_82.*), @as(usize, @intCast(b_85))) == c_86))) @panic("precondition failed");
+        if (!((@as(usize, @intCast(a_142)) < @as(usize, (parents_141).len)))) @panic("precondition failed");
+        if (!((@as(usize, @intCast(b_143)) < @as(usize, (parents_141).len)))) @panic("precondition failed");
+        if (!((@as(usize, @intCast(c_144)) < @as(usize, (parents_141).len)))) @panic("precondition failed");
+        if (!((a_142 != rt(u32, 4294967295)))) @panic("precondition failed");
+        if (!((b_143 != rt(u32, 4294967295)))) @panic("precondition failed");
+        if (!((msget(parents_141, @as(usize, @intCast(a_142))) == b_143))) @panic("precondition failed");
+        if (!((msget(parents_141, @as(usize, @intCast(b_143))) == c_144))) @panic("precondition failed");
     }
-    const ret_87: bool = blk15: {
-        break :blk15 m_would_create_cycle_14(parents_82, node_count_83, a_84, c_86);
+    const ret_145: bool = blk23: {
+        break :blk23 m_would_create_cycle_26(parents_141, a_142, c_144);
     };
     if (comptime safe_mode) {
-        if (!(ret_87)) @panic("postcondition failed");
+        if (!(ret_145)) @panic("postcondition failed");
     }
-    return ret_87;
+    return ret_145;
 }
-fn m_type_join_17(a_88: u8, b_89: u8) u8 {
+fn m_type_join_29(a_146: u8, b_147: u8) u8 {
     if (comptime safe_mode) {
-        if (!((a_88 <= rt(u8, 4)))) @panic("precondition failed");
-        if (!((b_89 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_146 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((b_147 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_90: u8 = blk16: {
-        if ((a_88 == rt(u8, 0))) {
-            break :blk16 b_89;
+    const ret_148: u8 = blk24: {
+        if ((a_146 == rt(u8, 0))) {
+            break :blk24 b_147;
         } else {
-            if ((b_89 == rt(u8, 0))) {
-                break :blk16 a_88;
+            if ((b_147 == rt(u8, 0))) {
+                break :blk24 a_146;
             } else {
-                if ((a_88 == b_89)) {
-                    break :blk16 a_88;
+                if ((a_146 == b_147)) {
+                    break :blk24 a_146;
                 } else {
-                    break :blk16 rt(u8, 4);
+                    break :blk24 rt(u8, 4);
                 }
             }
         }
     };
     if (comptime safe_mode) {
-        if (!((ret_90 <= rt(u8, 4)))) @panic("postcondition failed");
+        if (!((ret_148 <= rt(u8, 4)))) @panic("postcondition failed");
     }
-    return ret_90;
+    return ret_148;
 }
-fn m_proof_type_join_commutative_18(a_91: u8, b_92: u8) bool {
+fn m_proof_type_join_commutative_30(a_149: u8, b_150: u8) bool {
     if (comptime safe_mode) {
-        if (!((a_91 <= rt(u8, 4)))) @panic("precondition failed");
-        if (!((b_92 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_149 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((b_150 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_93: bool = blk17: {
-        break :blk17 (m_type_join_17(a_91, b_92) == m_type_join_17(b_92, a_91));
+    const ret_151: bool = blk25: {
+        break :blk25 (m_type_join_29(a_149, b_150) == m_type_join_29(b_150, a_149));
     };
     if (comptime safe_mode) {
-        if (!(ret_93)) @panic("postcondition failed");
+        if (!(ret_151)) @panic("postcondition failed");
     }
-    return ret_93;
+    return ret_151;
 }
-fn m_proof_type_join_associative_19(a_94: u8, b_95: u8, c_96: u8) bool {
+fn m_proof_type_join_associative_31(a_152: u8, b_153: u8, c_154: u8) bool {
     if (comptime safe_mode) {
-        if (!((a_94 <= rt(u8, 4)))) @panic("precondition failed");
-        if (!((b_95 <= rt(u8, 4)))) @panic("precondition failed");
-        if (!((c_96 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_152 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((b_153 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((c_154 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_97: bool = blk18: {
-        break :blk18 (m_type_join_17(m_type_join_17(a_94, b_95), c_96) == m_type_join_17(a_94, m_type_join_17(b_95, c_96)));
+    const ret_155: bool = blk26: {
+        break :blk26 (m_type_join_29(m_type_join_29(a_152, b_153), c_154) == m_type_join_29(a_152, m_type_join_29(b_153, c_154)));
     };
     if (comptime safe_mode) {
-        if (!(ret_97)) @panic("postcondition failed");
+        if (!(ret_155)) @panic("postcondition failed");
     }
-    return ret_97;
+    return ret_155;
 }
-fn m_proof_type_join_idempotent_20(a_98: u8) bool {
+fn m_proof_type_join_idempotent_32(a_156: u8) bool {
     if (comptime safe_mode) {
-        if (!((a_98 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_156 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_99: bool = blk19: {
-        break :blk19 (m_type_join_17(a_98, a_98) == a_98);
+    const ret_157: bool = blk27: {
+        break :blk27 (m_type_join_29(a_156, a_156) == a_156);
     };
     if (comptime safe_mode) {
-        if (!(ret_99)) @panic("postcondition failed");
+        if (!(ret_157)) @panic("postcondition failed");
     }
-    return ret_99;
+    return ret_157;
 }
-fn m_proof_type_hole_identity_21(a_100: u8) bool {
+fn m_proof_type_hole_identity_33(a_158: u8) bool {
     if (comptime safe_mode) {
-        if (!((a_100 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_158 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_101: bool = blk20: {
-        break :blk20 ((m_type_join_17(rt(u8, 0), a_100) == a_100) and (m_type_join_17(a_100, rt(u8, 0)) == a_100));
+    const ret_159: bool = blk28: {
+        break :blk28 ((m_type_join_29(rt(u8, 0), a_158) == a_158) and (m_type_join_29(a_158, rt(u8, 0)) == a_158));
     };
     if (comptime safe_mode) {
-        if (!(ret_101)) @panic("postcondition failed");
+        if (!(ret_159)) @panic("postcondition failed");
     }
-    return ret_101;
+    return ret_159;
 }
-fn m_proof_type_conflict_absorbing_22(a_102: u8) bool {
+fn m_proof_type_conflict_absorbing_34(a_160: u8) bool {
     if (comptime safe_mode) {
-        if (!((a_102 <= rt(u8, 4)))) @panic("precondition failed");
+        if (!((a_160 <= rt(u8, 4)))) @panic("precondition failed");
     }
-    const ret_103: bool = blk21: {
-        break :blk21 ((m_type_join_17(rt(u8, 4), a_102) == rt(u8, 4)) and (m_type_join_17(a_102, rt(u8, 4)) == rt(u8, 4)));
+    const ret_161: bool = blk29: {
+        break :blk29 ((m_type_join_29(rt(u8, 4), a_160) == rt(u8, 4)) and (m_type_join_29(a_160, rt(u8, 4)) == rt(u8, 4)));
     };
     if (comptime safe_mode) {
-        if (!(ret_103)) @panic("postcondition failed");
+        if (!(ret_161)) @panic("postcondition failed");
     }
-    return ret_103;
+    return ret_161;
 }
-pub const edge_key_eq = m_edge_key_eq_1;
-pub const edge_key_gt = m_edge_key_gt_2;
-pub const edge_key_cmp = m_edge_key_cmp_3;
-pub const proof_edge_gt_irreflexive = m_proof_edge_gt_irreflexive_4;
-pub const proof_edge_gt_antisymmetric = m_proof_edge_gt_antisymmetric_5;
-pub const proof_edge_gt_transitive = m_proof_edge_gt_transitive_6;
-pub const proof_edge_gt_total = m_proof_edge_gt_total_7;
-pub const proof_cmp_skew_symmetric = m_proof_cmp_skew_symmetric_8;
-pub const resolve_parent_conflict = m_resolve_parent_conflict_9;
-pub const proof_resolve_commutative = m_proof_resolve_commutative_10;
-pub const proof_resolve_associative = m_proof_resolve_associative_11;
-pub const proof_resolve_idempotent = m_proof_resolve_idempotent_12;
-pub const classify_edge = m_classify_edge_13;
-pub const would_create_cycle = m_would_create_cycle_14;
-pub const proof_mutual_move_blocked = m_proof_mutual_move_blocked_15;
-pub const proof_three_hop_cycle_blocked = m_proof_three_hop_cycle_blocked_16;
-pub const type_join = m_type_join_17;
-pub const proof_type_join_commutative = m_proof_type_join_commutative_18;
-pub const proof_type_join_associative = m_proof_type_join_associative_19;
-pub const proof_type_join_idempotent = m_proof_type_join_idempotent_20;
-pub const proof_type_hole_identity = m_proof_type_hole_identity_21;
-pub const proof_type_conflict_absorbing = m_proof_type_conflict_absorbing_22;
+pub const pos_key_eq = m_pos_key_eq_1;
+pub const pos_key_gt = m_pos_key_gt_2;
+pub const pos_key_cmp = m_pos_key_cmp_3;
+pub const pos_can_bisect = m_pos_can_bisect_4;
+pub const pos_between = m_pos_between_5;
+pub const proof_pos_gt_irreflexive = m_proof_pos_gt_irreflexive_6;
+pub const proof_pos_gt_antisymmetric = m_proof_pos_gt_antisymmetric_7;
+pub const proof_pos_gt_transitive = m_proof_pos_gt_transitive_8;
+pub const proof_pos_gt_total = m_proof_pos_gt_total_9;
+pub const proof_concurrent_sibling_insert_ordered = m_proof_concurrent_sibling_insert_ordered_10;
+pub const pack_pos_origin = m_pack_pos_origin_11;
+pub const proof_pos_origin_order_iso = m_proof_pos_origin_order_iso_12;
+pub const edge_key_eq = m_edge_key_eq_13;
+pub const edge_key_gt = m_edge_key_gt_14;
+pub const edge_key_cmp = m_edge_key_cmp_15;
+pub const proof_edge_gt_irreflexive = m_proof_edge_gt_irreflexive_16;
+pub const proof_edge_gt_antisymmetric = m_proof_edge_gt_antisymmetric_17;
+pub const proof_edge_gt_transitive = m_proof_edge_gt_transitive_18;
+pub const proof_edge_gt_total = m_proof_edge_gt_total_19;
+pub const proof_cmp_skew_symmetric = m_proof_cmp_skew_symmetric_20;
+pub const resolve_parent_conflict = m_resolve_parent_conflict_21;
+pub const proof_resolve_commutative = m_proof_resolve_commutative_22;
+pub const proof_resolve_associative = m_proof_resolve_associative_23;
+pub const proof_resolve_idempotent = m_proof_resolve_idempotent_24;
+pub const classify_edge = m_classify_edge_25;
+pub const would_create_cycle = m_would_create_cycle_26;
+pub const proof_mutual_move_blocked = m_proof_mutual_move_blocked_27;
+pub const proof_three_hop_cycle_blocked = m_proof_three_hop_cycle_blocked_28;
+pub const type_join = m_type_join_29;
+pub const proof_type_join_commutative = m_proof_type_join_commutative_30;
+pub const proof_type_join_associative = m_proof_type_join_associative_31;
+pub const proof_type_join_idempotent = m_proof_type_join_idempotent_32;
+pub const proof_type_hole_identity = m_proof_type_hole_identity_33;
+pub const proof_type_conflict_absorbing = m_proof_type_conflict_absorbing_34;

@@ -1,29 +1,41 @@
-//! STRÖM (Project 4) — High-Throughput DBSP + Radul-Sussman TMS Propagator Benchmark
+//! STRÖM (Project 4) — Audited Incremental Specialized Aggregator, Scale-Out
+//! Wyhash Two-Sided Join, Full-Recompute Comparison & Cold-mmap v2 SoA Benchmark
 //!
-//! Executes on a single pinned Apple M1 Firestorm P-core (CPU 4) using:
-//!   - virke.facts exact 48-byte `Datom` extern struct & 16 KB page-aligned segment buffer
-//!   - Z3-verified Malm DBSP Z-set algebra core (`dbsp_core_malm.zig`) on the hot path
-//!   - 3 simultaneous live OS standing views:
-//!       View A: `segel` focus + workspace layout 3-way incremental join (`window ⋈ workspace ⋈ thermal`)
-//!               with bounded sliding-window compaction (`WindowRingState`, cap 4096)
-//!       View B: `varv` Decision Compression (64 concurrent agent asks -> O(log N) <= 6 batches)
-//!       View C: Radul-Sussman Truth Maintenance Propagator (TMS) backward causal provenance
-//!               (`thermal_throttle <- j313_pcore_hog <- varv_worker <- bazel_action <- jj_change`)
-//!               with multi-cause redundancy and automatic retraction on root-cause clear
-//!   - 100-timestamp bitemporal time-travel scrub (inverse deltas + keyframes) with bit-exact
-//!     hash verification and differential oracle validation.
+//! Honest Scope Note (post independent audit):
+//!   - `StromEngine` is a FIXED-SLOT SPECIALIZED INCREMENTAL AGGREGATOR + 4-level
+//!     ref-count propagator (NOT a general DBSP Datalog-to-circuit compiler).
+//!   - It imports the Z3-verified scalar/ring helpers from `dbsp_core_malm.zig`
+//!     and is verified under BOTH `-O ReleaseSafe` (every Malm `:requires`,
+//!     `:ensures`, and `:invariant` active at runtime) and `-O ReleaseFast`.
+//!   - Benchmarks directly compare Incremental vs Full-Recompute-Per-Batch across
+//!     realistic desktop cardinalities (16 and 64 entities) AND scale-out Wyhash
+//!     cardinalities (4,096 and 16,384 entities) using real 48-byte `virke.facts`
+//!     `Datom` records and real 64-bit Wyhash entity IDs (`format.zig:679-686`).
+//!   - Memory tracking covers ALL runtime state (engine + bounded circular
+//!     `UndoRing` + `KeyframeStore`), and the +1M churn soak actively writes every
+//!     datom through the bounded circular `UndoRing` (never `undo = null`).
+//!   - Benchmark C writes a real 16 KB page-aligned `FORMAT_VERSION_V2` SoA file,
+//!     evicts page cache via `fadvise64(POSIX_FADV_DONTNEED)`, mmaps it cold, and
+//!     measures BOTH filter-only scan AND true end-to-end backfill (scan + dict
+//!     remap + view ingestion).
 
 const std = @import("std");
+const builtin = @import("builtin");
 const linux = std.os.linux;
 const Allocator = std.mem.Allocator;
 const Alignment = std.mem.Alignment;
 const dbsp = @import("dbsp_core_malm.zig");
+const malm_rt = @import("malm_rt.zig");
 
 // ============================================================================
-// 1. Exact virke.facts Binary Layout (projects/virke/src/facts/format.zig)
+// 1. Exact virke.facts Binary Layout & Wyhash Entity IDs (format.zig)
 // ============================================================================
 
 pub const PAGE_SIZE: usize = 16 * 1024;
+pub const FORMAT_VERSION_V2: u32 = 2;
+pub const SEG_MAGIC: [8]u8 = "VKFACTS1".*;
+pub const HOT_MAX_DATOMS: usize = 131_072; // StoreConfig.hot_max_datoms (store.zig:51)
+pub const POSIX_FADV_DONTNEED: usize = 4;
 
 pub const ValKind = enum(u8) {
     snabb_imm = 0,
@@ -37,7 +49,9 @@ pub const ValKind = enum(u8) {
 pub const OpKind = enum(u8) {
     assert = 1,
     retract = 2,
+    /// Value-carrying full state checkpoint (format.zig:51-52, rollup.zig:98).
     keyframe = 3,
+    /// Irreversible privacy erasure (`facts forget`).
     tombstone = 4,
 };
 
@@ -59,7 +73,7 @@ pub const Producer = enum(u16) {
     _,
 };
 
-/// Exact 48-byte virke.facts Datom (8 datoms per 3 M1 128-byte L1 cache lines).
+/// Exact 48-byte virke.facts Datom (`projects/virke/src/facts/format.zig:79-93`).
 pub const Datom = extern struct {
     tx_ns: i64,
     tx_seq: u64,
@@ -76,32 +90,61 @@ comptime {
     std.debug.assert(@sizeOf(Datom) == 48);
 }
 
-// Attribute dictionary IDs
-const ATTR_SEGEL_WIN_WS: u32 = 1;
-const ATTR_SEGEL_WIN_FOCUS: u32 = 2;
-const ATTR_SEGEL_WS_LAYOUT: u32 = 3;
-const ATTR_OBS_SOC_TEMP: u32 = 4; // deci-Celsius (e.g. 850 = 85.0 C)
-const ATTR_OBS_PSI_SOME: u32 = 5; // ms in interval (threshold >= 20)
-const ATTR_VARV_ASK_CLASS: u32 = 10; // equivalence class id [0..5]
-const ATTR_JJ_CHANGE: u32 = 20;
-const ATTR_BAZEL_ACTION: u32 = 21;
-const ATTR_VARV_WORKER_ACT: u32 = 22;
-const ATTR_J313_PCORE_PCT: u32 = 23; // percentage [0..400], hog >= 90
-const ATTR_KEYFRAME_MARK: u32 = 99;
+/// Exact `projects/virke/src/facts/format.zig:679-686` Wyhash entity ID.
+pub fn entityId(ns: []const u8, key: []const u8) u64 {
+    var h = std.hash.Wyhash.init(0x5649_524B_4546_4143);
+    h.update(ns);
+    h.update(&.{0});
+    h.update(key);
+    const id = h.final();
+    return if (id == 0) 1 else id;
+}
 
-// Domain bounds (fixed bounded tables for deterministic O(1) incremental ops)
+pub fn entityIdInt(ns: []const u8, key: i64) u64 {
+    var buf: [8]u8 = undefined;
+    std.mem.writeInt(i64, &buf, key, .little);
+    return entityId(ns, &buf);
+}
+
+// Synthetic View A/B/C scenario attributes (clearly marked synthetic where not yet emitted in repo):
+// Note: in production virke.facts today, obs emits :obs/temp-max-c & :obs/psi-some-ms,
+// segel emits :segel/frame-draw-us, :segel/frame-miss?, :segel/active-ws, :segel/focus,
+// :segel/checkpoint, :segel/ws-tree, and varv emits :varv/worker-state, :varv/ask-open?,
+// :varv/heavy-slot-holder, :varv/open-threads, :varv/focused-thread.
+const ATTR_SYN_WIN_WS: u32 = 1; // synthetic proposed attr (not yet emitted by segel)
+const ATTR_SEGEL_FOCUS: u32 = 2; // real repo attr (:segel/focus)
+const ATTR_SYN_WS_LAYOUT: u32 = 3; // synthetic proposed attr (not yet emitted by segel)
+const ATTR_OBS_TEMP_MAX_C: u32 = 4; // real repo attr (:obs/temp-max-c, scaled deci-C)
+const ATTR_OBS_PSI_SOME_MS: u32 = 5; // real repo attr (:obs/psi-some-ms)
+const ATTR_VARV_ASK_GROUP: u32 = 10; // open ask keyed by 64-bit (area, kind) group signature
+const ATTR_SYN_JJ_CHANGE: u32 = 20; // synthetic proposed attr
+const ATTR_SYN_BAZEL_ACTION: u32 = 21; // synthetic proposed attr
+const ATTR_SYN_WORKER_ACT: u32 = 22; // synthetic proposed attr
+const ATTR_PROC_CPU_PCT: u32 = 23; // models derived :proc/cpu-ms delta per worker
+
+// Real repo attributes exercised in Benchmark B (scale-out Wyhash dynamic 2-sided join)
+const ATTR_SEGEL_FRAME_DRAW_US: u32 = 101;
+const ATTR_PROC_PSS_KB: u32 = 102;
+const ATTR_VARV_WORKER_STATE: u32 = 103;
+const ATTR_SCHED_REGIME: u32 = 104;
+
+// Domain bounds for fixed-slot desktop specialized aggregator
 const MAX_WINDOWS: usize = 64;
 const MAX_WORKSPACES: usize = 8;
 const MAX_LAYOUTS: usize = 4;
 const MAX_ASKS: usize = 64;
-const MAX_ASK_CLASSES: usize = 6; // ceil(log2(64)) = 6 decision batches
+const ASK_GROUP_CAP: usize = 256; // open-addressing map for arbitrary group keys (no hard 6-class cap!)
+const ASK_GROUP_MASK: usize = ASK_GROUP_CAP - 1;
 const MAX_CHANGES: usize = 32;
 const MAX_ACTIONS: usize = 32;
 const MAX_WORKERS: usize = 16;
 const SLIDING_WIN_CAP: u32 = 4096;
+const UNDO_RING_CAP: u32 = 262_144; // 262,144 * 20 B = 5,242,880 B (5.0 MiB) bounded circular undo ring
 
-const THERMAL_TEMP_THRESH: i64 = 850; // 85.0 C
-const PSI_THRESH: i64 = 20; // 20 ms
+// Aligned with real desktop/build/obs-sampler/src/sched_policy_core.malm:126-138
+const THERMAL_TEMP_THRESH: i64 = 720; // 72.0 C (real sched_policy_core.malm trigger!)
+const THERMAL_CLEAR_THRESH: i64 = 650; // 65.0 C (real sched_policy_core.malm clear!)
+const PSI_THRESH: i64 = 10; // > 10 ms (real sched_policy_core.malm trigger!)
 const PCORE_HOG_THRESH: i64 = 90; // 90%
 
 const NUM_BATCHES: usize = 10_000;
@@ -111,7 +154,7 @@ const NUM_EPOCHS: usize = 100;
 const BATCHES_PER_EPOCH: usize = NUM_BATCHES / NUM_EPOCHS; // 100 batches = 2,000 datoms/epoch
 
 // ============================================================================
-// 2. Low-Level Linux Helpers (Zig 0.17.1 safe: raw std.os.linux syscalls)
+// 2. Low-Level Linux Helpers (Zig 0.17.1 safe)
 // ============================================================================
 
 inline fn nowNs() u64 {
@@ -185,7 +228,7 @@ fn parseKbField(rest: []const u8) u64 {
 }
 
 // ============================================================================
-// 3. Tracking Allocator (Proves Zero Heap Growth During Engine Execution)
+// 3. Tracking Allocator (Accounts for Engine + Circular UndoRing + Keyframes!)
 // ============================================================================
 
 const TrackingAllocator = struct {
@@ -240,7 +283,7 @@ const TrackingAllocator = struct {
 };
 
 // ============================================================================
-// 4. Deterministic PRNG (SplitMix64) & FNV-1a State Hasher
+// 4. Deterministic PRNG & FNV-1a Hasher
 // ============================================================================
 
 const SplitMix64 = struct {
@@ -262,10 +305,10 @@ inline fn fnvMix(h: u64, x: u64) u64 {
 }
 
 // ============================================================================
-// 5. Undo Record & Keyframe Snapshot (For Bitemporal Time-Travel Scrubbing)
+// 5. Bounded Circular UndoRing (Tracked!) & Keyframe Snapshot
 // ============================================================================
 
-const UndoEntry = struct {
+const UndoEntry = extern struct {
     attr_id: u32,
     entity: u32,
     prev_val: u32,
@@ -275,10 +318,58 @@ const UndoEntry = struct {
     op: OpKind,
     _pad: u8 = 0,
 };
+comptime {
+    std.debug.assert(@sizeOf(UndoEntry) == 20);
+}
+
+/// Bounded circular reverse-delta journal backed by Z3-verified `dbsp.WindowRingState`.
+/// Pre-allocated and pre-faulted inside the engine's `TrackingAllocator` so that
+/// 100% of undo memory is accounted for and stays flat under infinite churn.
+const CircularUndoRing = struct {
+    ring: dbsp.WindowRingState,
+    buf: []UndoEntry,
+
+    pub fn init(alloc: Allocator, cap: u32) !CircularUndoRing {
+        const buf = try alloc.alloc(UndoEntry, cap);
+        // Pre-fault every page deterministically at init so steady-state ingest incurs 0 faults!
+        @memset(buf, std.mem.zeroes(UndoEntry));
+        return .{
+            .ring = dbsp.window_init(cap),
+            .buf = buf,
+        };
+    }
+
+    pub fn deinit(self: *CircularUndoRing, alloc: Allocator) void {
+        alloc.free(self.buf);
+    }
+
+    pub inline fn push(self: *CircularUndoRing, entry: UndoEntry) void {
+        const slot = dbsp.window_write_slot(&self.ring);
+        _ = dbsp.window_push_step(&self.ring);
+        self.buf[slot] = entry;
+    }
+
+    /// Reads the k-th pushed entry (0-indexed logical tx index) if still retained in the ring.
+    pub inline fn getLogical(self: *const CircularUndoRing, tx_idx: u64) ?*const UndoEntry {
+        const oldest = self.ring.total_evicted;
+        if (tx_idx < oldest or tx_idx >= self.ring.total_pushed) return null;
+        const offset = tx_idx - oldest;
+        const slot: usize = @intCast((@as(u64, self.ring.head) + offset) % @as(u64, self.ring.cap));
+        return &self.buf[slot];
+    }
+
+    pub fn byteFootprint(self: *const CircularUndoRing) u64 {
+        return @as(u64, self.ring.cap) * @sizeOf(UndoEntry);
+    }
+};
+
+const AskGroupSlot = struct {
+    key: u32 = 0, // 0 = empty slot; non-zero = (area_id << 16 | kind_id) | 1
+    count: i64 = 0,
+};
 
 const KeyframeSnapshot = struct {
     tx_idx: u32,
-    // View A base + derived
     win_ws: [MAX_WINDOWS]u8,
     win_present: [MAX_WINDOWS]u8,
     win_focus: [MAX_WINDOWS]u8,
@@ -287,31 +378,27 @@ const KeyframeSnapshot = struct {
     soc_temp: i64,
     psi_ms: i64,
     thermal_hot: i64,
-    // View B
-    ask_class: [MAX_ASKS]u8,
+    ask_group_key: [MAX_ASKS]u32,
     ask_present: [MAX_ASKS]u8,
-    class_counts: [MAX_ASK_CLASSES]i64,
-    open_batches: i64,
-    // View C TMS
     jj_active: [MAX_CHANGES]u8,
     action_change: [MAX_ACTIONS]u8,
     action_present: [MAX_ACTIONS]u8,
     worker_action: [MAX_WORKERS]u8,
     worker_present: [MAX_WORKERS]u8,
     worker_pcore: [MAX_WORKERS]i64,
-    // Tombstoned entity mask (low 64 windows)
     tombstone_win_mask: u64,
+    tombstone_ask_mask: u64,
+    tombstone_worker_mask: u16,
 };
-
-// ============================================================================
-// 6. STRÖM Engine: 3 Simultaneous DBSP + Radul-Sussman TMS Standing Views
-// ============================================================================
 
 const TelemetrySample = struct {
     temp: i64,
     psi: i64,
     was_hot: i64,
 };
+comptime {
+    std.debug.assert(@sizeOf(TelemetrySample) == 24);
+}
 
 const ProvenanceTrace = struct {
     active: bool,
@@ -321,8 +408,20 @@ const ProvenanceTrace = struct {
     active_hog_count: i64,
 };
 
+// ============================================================================
+// 6. Fixed-Slot Specialized Incremental Aggregator (`StromEngine`)
+//    (Honest description: specialized per-attribute switch + 4-level ref-count
+//     propagator + open-addressing key-grouping map; NOT a general DBSP compiler)
+// ============================================================================
+
 const StromEngine = struct {
-    // --- View A: segel Focus + Workspace Layout ⋈ Thermal (3-way incremental DBSP join) ---
+    // Active cardinality bounds (allows benchmarking 16-entity vs 64-entity desktop scale)
+    win_cap: usize = MAX_WINDOWS,
+    ws_cap: usize = MAX_WORKSPACES,
+    ask_cap: usize = MAX_ASKS,
+    worker_cap: usize = MAX_WORKERS,
+
+    // --- View A: window ⋈ workspace ⋈ thermal ---
     win_ws: [MAX_WINDOWS]u8 = @splat(0),
     win_present: [MAX_WINDOWS]u8 = @splat(0),
     win_focus: [MAX_WINDOWS]u8 = @splat(0),
@@ -331,32 +430,29 @@ const StromEngine = struct {
 
     soc_temp: i64 = 450, // 45.0 C baseline
     psi_ms: i64 = 0,
-    thermal_hot: i64 = 0, // Z-set weight in {0, 1} via verified threshold_delta
+    thermal_hot: i64 = 0, // {0, 1} via verified threshold_delta + distinct_delta
 
-    // Materialized 3-way join Z-set: join_weight[win][ws][layout] in {-1, 0, +1}
-    // plus hot-focused count per layout maintained incrementally via bilinear DBSP delta!
     join_live_rows: i64 = 0,
     join_focused_hot_rows: i64 = 0,
     join_by_layout: [MAX_LAYOUTS]i64 = @splat(0),
     join_hot_by_layout: [MAX_LAYOUTS]i64 = @splat(0),
 
-    // Bounded Sliding-Window Compaction for obs telemetry (Z3-verified WindowRingState!)
+    // Bounded Sliding-Window Ring (24 B * 4096 = 98,304 B exact, Z3-verified WindowRingState)
     obs_ring_state: dbsp.WindowRingState,
     obs_ring_buf: [SLIDING_WIN_CAP]TelemetrySample = undefined,
     obs_window_temp_sum: i64 = 0,
     obs_window_hot_count: i64 = 0,
 
-    // --- View B: varv Decision Compression (64 asks -> O(log N) <= 6 equivalence batches) ---
-    ask_class: [MAX_ASKS]u8 = @splat(0),
+    // --- View B: Honest Key-Grouping Aggregation (GROUP BY arbitrary 32-bit key) ---
+    ask_group_key: [MAX_ASKS]u32 = @splat(0),
     ask_present: [MAX_ASKS]u8 = @splat(0),
-    class_counts: [MAX_ASK_CLASSES]i64 = @splat(0), // Z-set weight per equivalence class
-    open_batches: i64 = 0, // distinct count of non-empty batches via dbsp.distinct_delta
+    group_map: [ASK_GROUP_CAP]AskGroupSlot = @splat(.{}),
+    open_groups: i64 = 0, // distinct non-empty groups via dbsp.distinct_delta
     peak_open_asks: i64 = 0,
-    peak_open_batches: i64 = 0,
+    peak_open_groups: i64 = 0,
     cur_open_asks: i64 = 0,
 
-    // --- View C: Radul-Sussman TMS Propagator (Causal Provenance + Auto-Retraction) ---
-    // Premise layer
+    // --- View C: 4-Level Causal Ref-Count Propagator + Hysteresis ---
     jj_active: [MAX_CHANGES]u8 = @splat(0),
     action_change: [MAX_ACTIONS]u8 = @splat(0),
     action_present: [MAX_ACTIONS]u8 = @splat(0),
@@ -364,20 +460,26 @@ const StromEngine = struct {
     worker_present: [MAX_WORKERS]u8 = @splat(0),
     worker_pcore: [MAX_WORKERS]i64 = @splat(0),
 
-    // Derived TMS lattice cells & justification support counts
-    action_supported: [MAX_ACTIONS]i64 = @splat(0), // 1 iff action_present & jj_active[c]
-    worker_supported: [MAX_WORKERS]i64 = @splat(0), // 1 iff worker_present & action_supported[a]
-    pcore_hog_supported: [MAX_WORKERS]i64 = @splat(0), // 1 iff worker_pcore >= 90 & worker_supported[w]
-    hog_total_support: i64 = 0, // total active hog justifications
-    thermal_throttle_support: i64 = 0, // active justifications for thermal_throttle
-    thermal_throttle_believed: i64 = 0, // 0 or 1 via dbsp.tms_support_delta
+    action_supported: [MAX_ACTIONS]i64 = @splat(0),
+    worker_supported: [MAX_WORKERS]i64 = @splat(0),
+    pcore_hog_supported: [MAX_WORKERS]i64 = @splat(0),
+    hog_total_support: i64 = 0,
+    thermal_throttle_support: i64 = 0,
+    thermal_throttle_believed: i64 = 0,
     tms_triggers: u64 = 0,
     tms_auto_retractions: u64 = 0,
 
-    // Privacy tombstone tracking (entity IDs in [0..63] for windows)
-    tombstone_win_mask: u64 = 0,
+    // Schmitt-trigger hysteresis state (real sched_policy_core.malm: 72C/65C + 15s dwell)
+    hyst_hot: bool = false,
+    hyst_cool_since_ns: i64 = 0,
+    hyst_triggers: u64 = 0,
+    hyst_clears: u64 = 0,
 
-    // Counters
+    // Privacy tombstone tracking across ALL entity classes (windows, asks, workers)
+    tombstone_win_mask: u64 = 0,
+    tombstone_ask_mask: u64 = 0,
+    tombstone_worker_mask: u16 = 0,
+
     datoms_processed: u64 = 0,
     join_delta_emits: u64 = 0,
 
@@ -389,18 +491,81 @@ const StromEngine = struct {
         return eng;
     }
 
-    /// Recomputes derived View A join counters and View C TMS support cells from base state
-    /// (used ONLY on keyframe restore or differential oracle check — never on hot path!).
-    fn rebuildDerivedFromBase(self: *StromEngine) void {
+    pub fn initScaled(win_cap: usize, ws_cap: usize, ask_cap: usize, worker_cap: usize) StromEngine {
+        var eng = init();
+        eng.win_cap = @min(win_cap, MAX_WINDOWS);
+        eng.ws_cap = @min(ws_cap, MAX_WORKSPACES);
+        eng.ask_cap = @min(ask_cap, MAX_ASKS);
+        eng.worker_cap = @min(worker_cap, MAX_WORKERS);
+        return eng;
+    }
+
+    inline fn askGroupSlotIndex(key: u32) usize {
+        var k: u32 = key;
+        k ^= k >> 16;
+        k *%= 0x7feb352d;
+        k ^= k >> 15;
+        return @intCast(k & ASK_GROUP_MASK);
+    }
+
+    fn updateGroupCount(self: *StromEngine, key: u32, delta: i64) void {
+        const nz_key: u32 = if (key == 0) 1 else key;
+        var idx = askGroupSlotIndex(nz_key);
+        while (true) : (idx = (idx + 1) & ASK_GROUP_MASK) {
+            const slot = &self.group_map[idx];
+            if (slot.key == 0) {
+                if (delta > 0) {
+                    const dd = dbsp.distinct_delta(0, delta);
+                    slot.key = nz_key;
+                    slot.count = dbsp.dbsp_integrate_step(0, delta);
+                    self.open_groups = dbsp.dbsp_integrate_step(self.open_groups, dd);
+                }
+                return;
+            } else if (slot.key == nz_key) {
+                const prev_c = slot.count;
+                const dd = dbsp.distinct_delta(prev_c, delta);
+                slot.count = dbsp.dbsp_integrate_step(prev_c, delta);
+                self.open_groups = dbsp.dbsp_integrate_step(self.open_groups, dd);
+                if (slot.count == 0) {
+                    // Backward-shift deletion so open-addressing map never leaks tombstones!
+                    self.deleteGroupSlotAt(idx);
+                }
+                return;
+            }
+        }
+    }
+
+    fn deleteGroupSlotAt(self: *StromEngine, start_idx: usize) void {
+        var hole = start_idx;
+        var cur = (hole + 1) & ASK_GROUP_MASK;
+        while (self.group_map[cur].key != 0) : (cur = (cur + 1) & ASK_GROUP_MASK) {
+            const home = askGroupSlotIndex(self.group_map[cur].key);
+            const dist_cur = (cur -% home) & ASK_GROUP_MASK;
+            const dist_hole = (cur -% hole) & ASK_GROUP_MASK;
+            if (dist_cur >= dist_hole) {
+                self.group_map[hole] = self.group_map[cur];
+                hole = cur;
+            }
+        }
+        self.group_map[hole] = .{};
+    }
+
+    /// Recomputes ALL derived counters for Views A, B, and C from base tables.
+    /// Used BOTH for differential oracle checks AND for Experiment 1A (Full Recompute vs Incremental).
+    pub fn rebuildDerivedFromBase(self: *StromEngine) void {
         self.join_live_rows = 0;
         self.join_focused_hot_rows = 0;
         self.join_by_layout = @splat(0);
         self.join_hot_by_layout = @splat(0);
 
-        for (0..MAX_WINDOWS) |w| {
+        const th_temp = dbsp.threshold_weight(self.soc_temp, THERMAL_TEMP_THRESH);
+        const th_psi = dbsp.threshold_weight(self.psi_ms, PSI_THRESH + 1);
+        self.thermal_hot = dbsp.distinct_weight(th_temp + th_psi);
+
+        for (0..self.win_cap) |w| {
             if (self.win_present[w] == 0) continue;
             const ws = self.win_ws[w];
-            if (ws < MAX_WORKSPACES and self.ws_present[ws] != 0) {
+            if (ws < self.ws_cap and self.ws_present[ws] != 0) {
                 const lay = self.ws_layout[ws];
                 self.join_live_rows += 1;
                 self.join_by_layout[lay] += 1;
@@ -411,21 +576,18 @@ const StromEngine = struct {
             }
         }
 
-        // Rebuild View B counters
-        self.class_counts = @splat(0);
+        // Rebuild View B open-addressing group map
+        self.group_map = @splat(.{});
         self.cur_open_asks = 0;
-        for (0..MAX_ASKS) |a| {
+        self.open_groups = 0;
+        for (0..self.ask_cap) |a| {
             if (self.ask_present[a] != 0) {
-                self.class_counts[self.ask_class[a]] += 1;
                 self.cur_open_asks += 1;
+                self.updateGroupCount(self.ask_group_key[a], 1);
             }
         }
-        self.open_batches = 0;
-        for (self.class_counts) |c| {
-            if (c > 0) self.open_batches += 1;
-        }
 
-        // Rebuild View C TMS support lattice
+        // Rebuild View C 4-level causal ref-count lattice
         self.action_supported = @splat(0);
         for (0..MAX_ACTIONS) |a| {
             if (self.action_present[a] != 0) {
@@ -438,7 +600,7 @@ const StromEngine = struct {
         self.worker_supported = @splat(0);
         self.pcore_hog_supported = @splat(0);
         self.hog_total_support = 0;
-        for (0..MAX_WORKERS) |w| {
+        for (0..self.worker_cap) |w| {
             if (self.worker_present[w] != 0) {
                 const a = self.worker_action[w];
                 if (a < MAX_ACTIONS and self.action_supported[a] > 0) {
@@ -454,43 +616,60 @@ const StromEngine = struct {
         self.thermal_throttle_believed = dbsp.distinct_weight(self.thermal_throttle_support);
     }
 
-    // ---- View A Bilinear Incremental Join Helper ----
+    // ---- View A Incremental Join Helper ----
     inline fn applyWinJoinDelta(self: *StromEngine, w: usize, ws: u8, dw: i16) void {
-        if (ws >= MAX_WORKSPACES or self.ws_present[ws] == 0) return;
+        if (ws >= self.ws_cap or self.ws_present[ws] == 0) return;
         const lay = self.ws_layout[ws];
         const b: i16 = 1;
-        // Verified DBSP bilinear join weight delta: Delta(W join WS) = dw * b
         const jd: i64 = @intCast(dbsp.dbsp_bilinear_delta(0, dw, b, 0));
-        self.join_live_rows = dbsp.zset_add(self.join_live_rows, jd);
-        self.join_by_layout[lay] = dbsp.zset_add(self.join_by_layout[lay], jd);
+        self.join_live_rows = dbsp.dbsp_integrate_step(self.join_live_rows, jd);
+        self.join_by_layout[lay] = dbsp.dbsp_integrate_step(self.join_by_layout[lay], jd);
         if (self.thermal_hot > 0) {
-            self.join_hot_by_layout[lay] = dbsp.zset_add(self.join_hot_by_layout[lay], jd);
+            self.join_hot_by_layout[lay] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[lay], jd);
             if (self.win_focus[w] != 0) {
-                self.join_focused_hot_rows = dbsp.zset_add(self.join_focused_hot_rows, jd);
+                self.join_focused_hot_rows = dbsp.dbsp_integrate_step(self.join_focused_hot_rows, jd);
             }
         }
         self.join_delta_emits += 1;
     }
 
-    inline fn updateThermalHot(self: *StromEngine, new_temp: i64, new_psi: i64) void {
+    inline fn updateThermalHot(self: *StromEngine, new_temp: i64, new_psi: i64, tx_ns: i64) void {
         const old_temp_hot: i64 = dbsp.threshold_weight(self.soc_temp, THERMAL_TEMP_THRESH);
-        const old_psi_hot: i64 = dbsp.threshold_weight(self.psi_ms, PSI_THRESH);
-        const old_comb: i64 = old_temp_hot + old_psi_hot;
+        const old_psi_hot: i64 = dbsp.threshold_weight(self.psi_ms, PSI_THRESH + 1);
+        const old_comb: i64 = dbsp.zset_add(old_temp_hot, old_psi_hot);
 
-        const dt_temp = dbsp.threshold_delta(self.soc_temp, new_temp - self.soc_temp, THERMAL_TEMP_THRESH);
-        const dt_psi = dbsp.threshold_delta(self.psi_ms, new_psi - self.psi_ms, PSI_THRESH);
+        const d_temp = dbsp.dbsp_diff_step(self.soc_temp, new_temp);
+        const d_psi = dbsp.dbsp_diff_step(self.psi_ms, new_psi);
+        const dt_temp = dbsp.threshold_delta(self.soc_temp, d_temp, THERMAL_TEMP_THRESH);
+        const dt_psi = dbsp.threshold_delta(self.psi_ms, d_psi, PSI_THRESH + 1);
         const d_comb = dbsp.zset_add(dt_temp, dt_psi);
-
         const d_hot = dbsp.distinct_delta(old_comb, d_comb);
 
-        // Update TMS thermal_throttle premise whenever soc_temp crosses threshold
+        // Update Z3-verified Schmitt-trigger hysteresis (72C/65C + 15s dwell)
+        if (tx_ns > 0) {
+            const is_cool = (new_temp < THERMAL_CLEAR_THRESH) and (new_psi < 2);
+            if (!is_cool) {
+                self.hyst_cool_since_ns = 0;
+            } else if (self.hyst_cool_since_ns == 0) {
+                self.hyst_cool_since_ns = tx_ns;
+            }
+            const cool_elapsed: u64 = if (is_cool and self.hyst_cool_since_ns > 0 and tx_ns >= self.hyst_cool_since_ns)
+                @intCast(tx_ns - self.hyst_cool_since_ns)
+            else
+                0;
+            const next_hyst = dbsp.thermal_hysteresis_step(self.hyst_hot, new_temp, new_psi, cool_elapsed);
+            if (next_hyst and !self.hyst_hot) self.hyst_triggers += 1;
+            if (!next_hyst and self.hyst_hot) self.hyst_clears += 1;
+            self.hyst_hot = next_hyst;
+        }
+
         if (dt_temp != 0) {
             const new_sup: i64 = if (new_temp >= THERMAL_TEMP_THRESH) self.hog_total_support else 0;
-            const d_sup = new_sup - self.thermal_throttle_support;
+            const d_sup = dbsp.dbsp_diff_step(self.thermal_throttle_support, new_sup);
             if (d_sup != 0) {
                 const d_bel = dbsp.tms_support_delta(self.thermal_throttle_support, d_sup);
-                self.thermal_throttle_support = new_sup;
-                self.thermal_throttle_believed = dbsp.zset_add(self.thermal_throttle_believed, d_bel);
+                self.thermal_throttle_support = dbsp.dbsp_integrate_step(self.thermal_throttle_support, d_sup);
+                self.thermal_throttle_believed = dbsp.dbsp_integrate_step(self.thermal_throttle_believed, d_bel);
                 if (d_bel > 0) self.tms_triggers += 1;
                 if (d_bel < 0) self.tms_auto_retractions += 1;
             }
@@ -500,43 +679,39 @@ const StromEngine = struct {
         self.psi_ms = new_psi;
 
         if (d_hot != 0) {
-            self.thermal_hot = dbsp.zset_add(self.thermal_hot, d_hot);
-            // Incremental 3rd-way join delta: Delta(R_thermal) join (R_window join R_workspace)
+            self.thermal_hot = dbsp.dbsp_integrate_step(self.thermal_hot, d_hot);
             for (0..MAX_LAYOUTS) |l| {
                 const w_l = self.join_by_layout[l];
                 if (w_l != 0) {
-                    const jd = dbsp.zset_mul(@intCast(w_l), @intCast(d_hot));
-                    self.join_hot_by_layout[l] = dbsp.zset_add(self.join_hot_by_layout[l], jd);
+                    const jd: i64 = @intCast(dbsp.zset_mul(@intCast(w_l), @intCast(d_hot)));
+                    self.join_hot_by_layout[l] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[l], jd);
                 }
             }
-            // Update focused hot count
             var f_cnt: i64 = 0;
-            for (0..MAX_WINDOWS) |w| {
+            for (0..self.win_cap) |w| {
                 if (self.win_present[w] != 0 and self.win_focus[w] != 0) {
                     const ws = self.win_ws[w];
-                    if (ws < MAX_WORKSPACES and self.ws_present[ws] != 0) f_cnt += 1;
+                    if (ws < self.ws_cap and self.ws_present[ws] != 0) f_cnt += 1;
                 }
             }
-            self.join_focused_hot_rows = dbsp.zset_add(
-                self.join_focused_hot_rows,
-                dbsp.zset_mul(@intCast(f_cnt), @intCast(d_hot)),
-            );
+            const f_jd: i64 = @intCast(dbsp.zset_mul(@intCast(f_cnt), @intCast(d_hot)));
+            self.join_focused_hot_rows = dbsp.dbsp_integrate_step(self.join_focused_hot_rows, f_jd);
             self.join_delta_emits += 1;
         }
     }
 
-    // ---- View C Radul-Sussman TMS Incremental Propagator Helpers ----
+    // ---- View C 4-Level Causal Ref-Count Propagator Helpers ----
     fn propagateHogDelta(self: *StromEngine, w: usize, new_hog: i64) void {
         const old_hog = self.pcore_hog_supported[w];
         if (old_hog == new_hog) return;
-        const dh = new_hog - old_hog;
+        const dh = dbsp.dbsp_diff_step(old_hog, new_hog);
         self.pcore_hog_supported[w] = new_hog;
-        self.hog_total_support = dbsp.zset_add(self.hog_total_support, dh);
+        self.hog_total_support = dbsp.dbsp_integrate_step(self.hog_total_support, dh);
 
         if (self.soc_temp >= THERMAL_TEMP_THRESH) {
             const d_bel = dbsp.tms_support_delta(self.thermal_throttle_support, dh);
-            self.thermal_throttle_support = dbsp.zset_add(self.thermal_throttle_support, dh);
-            self.thermal_throttle_believed = dbsp.zset_add(self.thermal_throttle_believed, d_bel);
+            self.thermal_throttle_support = dbsp.dbsp_integrate_step(self.thermal_throttle_support, dh);
+            self.thermal_throttle_believed = dbsp.dbsp_integrate_step(self.thermal_throttle_believed, d_bel);
             if (d_bel > 0) self.tms_triggers += 1;
             if (d_bel < 0) self.tms_auto_retractions += 1;
         }
@@ -558,21 +733,19 @@ const StromEngine = struct {
             self.jj_active[self.action_change[a]] != 0) 1 else 0;
         if (new_sup == self.action_supported[a]) return;
         self.action_supported[a] = new_sup;
-        // Propagate forward to any dependent worker cells
-        for (0..MAX_WORKERS) |w| {
+        for (0..self.worker_cap) |w| {
             if (self.worker_present[w] != 0 and self.worker_action[w] == a) {
                 self.propagateWorkerSupport(w);
             }
         }
     }
 
-    /// Resolve exact backward causal provenance chain from `thermal_throttle`:
-    ///   thermal_throttle <- j313_pcore_hog <- varv_worker <- bazel_action <- jj_change
     pub fn traceThermalProvenance(self: *const StromEngine) ProvenanceTrace {
         if (self.thermal_throttle_believed == 0) {
             return .{ .active = false, .worker_id = 0, .action_id = 0, .change_id = 0, .active_hog_count = 0 };
         }
-        for (0..MAX_WORKERS) |w| {
+        // Linear scan over MAX_WORKERS (16 slots) returning first supported hog
+        for (0..self.worker_cap) |w| {
             if (self.pcore_hog_supported[w] > 0) {
                 const a = self.worker_action[w];
                 const c = self.action_change[a];
@@ -588,9 +761,110 @@ const StromEngine = struct {
         return .{ .active = false, .worker_id = 0, .action_id = 0, .change_id = 0, .active_hog_count = 0 };
     }
 
-    /// Ingest one 48-byte virke.facts Datom into all 3 standing views simultaneously,
-    /// optionally recording an O(1) UndoEntry for bitemporal reverse scrubbing.
-    pub fn ingestDatom(self: *StromEngine, d: *const Datom, undo_out: ?*UndoEntry, record_obs_ring: bool) void {
+    /// Base-table-only mutation (no derived view updates!) used for Experiment 1A
+    /// (Full Recompute Per Batch comparison against incremental ingestion).
+    pub fn applyBaseOnly(self: *StromEngine, d: *const Datom) void {
+        self.datoms_processed += 1;
+        if (d.op == .tombstone) {
+            switch (d.attr_id) {
+                ATTR_VARV_ASK_GROUP => {
+                    const a: usize = @intCast(d.entity % self.ask_cap);
+                    self.tombstone_ask_mask |= (@as(u64, 1) << @intCast(a));
+                    self.ask_present[a] = 0;
+                },
+                ATTR_SYN_WORKER_ACT, ATTR_PROC_CPU_PCT => {
+                    const w: usize = @intCast(d.entity % self.worker_cap);
+                    self.tombstone_worker_mask |= (@as(u16, 1) << @intCast(w));
+                    self.worker_present[w] = 0;
+                    self.worker_pcore[w] = 0;
+                },
+                else => {
+                    const w: usize = @intCast(d.entity % self.win_cap);
+                    self.tombstone_win_mask |= (@as(u64, 1) << @intCast(w));
+                    self.win_present[w] = 0;
+                    self.win_focus[w] = 0;
+                },
+            }
+            return;
+        }
+        // Note: OpKind.keyframe is VALUE-CARRYING (matching format.zig:51-52 / rollup.zig:98)!
+        switch (d.attr_id) {
+            ATTR_SYN_WIN_WS => {
+                const w: usize = @intCast(d.entity % self.win_cap);
+                if ((self.tombstone_win_mask & (@as(u64, 1) << @intCast(w))) != 0) return;
+                if (d.op == .retract) {
+                    self.win_present[w] = 0;
+                } else {
+                    self.win_present[w] = 1;
+                    self.win_ws[w] = @intCast(d.val_raw % self.ws_cap);
+                }
+            },
+            ATTR_SEGEL_FOCUS => {
+                const w: usize = @intCast(d.entity % self.win_cap);
+                if ((self.tombstone_win_mask & (@as(u64, 1) << @intCast(w))) != 0) return;
+                self.win_focus[w] = if (d.op == .retract or d.val_raw == 0) 0 else 1;
+            },
+            ATTR_SYN_WS_LAYOUT => {
+                const ws: usize = @intCast(d.entity % self.ws_cap);
+                if (d.op == .retract) {
+                    self.ws_present[ws] = 0;
+                } else {
+                    self.ws_present[ws] = 1;
+                    self.ws_layout[ws] = @intCast(d.val_raw % MAX_LAYOUTS);
+                }
+            },
+            ATTR_OBS_TEMP_MAX_C => {
+                self.soc_temp = @intCast(d.val_raw);
+            },
+            ATTR_OBS_PSI_SOME_MS => {
+                self.psi_ms = @intCast(d.val_raw);
+            },
+            ATTR_VARV_ASK_GROUP => {
+                const a: usize = @intCast(d.entity % self.ask_cap);
+                if ((self.tombstone_ask_mask & (@as(u64, 1) << @intCast(a))) != 0) return;
+                if (d.op == .retract) {
+                    self.ask_present[a] = 0;
+                } else {
+                    self.ask_present[a] = 1;
+                    self.ask_group_key[a] = @intCast(d.val_raw & 0xffff_ffff);
+                }
+            },
+            ATTR_SYN_JJ_CHANGE => {
+                const c: usize = @intCast(d.entity % MAX_CHANGES);
+                self.jj_active[c] = if (d.op == .retract or d.val_raw == 0) 0 else 1;
+            },
+            ATTR_SYN_BAZEL_ACTION => {
+                const a: usize = @intCast(d.entity % MAX_ACTIONS);
+                if (d.op == .retract) {
+                    self.action_present[a] = 0;
+                } else {
+                    self.action_present[a] = 1;
+                    self.action_change[a] = @intCast(d.val_raw % MAX_CHANGES);
+                }
+            },
+            ATTR_SYN_WORKER_ACT => {
+                const w: usize = @intCast(d.entity % self.worker_cap);
+                if ((self.tombstone_worker_mask & (@as(u16, 1) << @intCast(w))) != 0) return;
+                if (d.op == .retract) {
+                    self.worker_present[w] = 0;
+                } else {
+                    self.worker_present[w] = 1;
+                    self.worker_action[w] = @intCast(d.val_raw % MAX_ACTIONS);
+                }
+            },
+            ATTR_PROC_CPU_PCT => {
+                const w: usize = @intCast(d.entity % self.worker_cap);
+                if ((self.tombstone_worker_mask & (@as(u16, 1) << @intCast(w))) != 0) return;
+                self.worker_pcore[w] = if (d.op == .retract) 0 else @intCast(d.val_raw);
+            },
+            else => {},
+        }
+    }
+
+    /// Incremental ingestion of one 48-byte Datom into all 3 standing views,
+    /// optionally writing to a bounded `CircularUndoRing`.
+    /// Note: `OpKind.keyframe` is VALUE-CARRYING (applied identically to `.assert`!).
+    pub fn ingestDatom(self: *StromEngine, d: *const Datom, undo_ring: ?*CircularUndoRing, record_obs_ring: bool) void {
         self.datoms_processed += 1;
 
         var u = UndoEntry{
@@ -603,29 +877,45 @@ const StromEngine = struct {
             .op = d.op,
         };
 
-        if (d.op == .keyframe) {
-            if (undo_out) |out| out.* = u;
-            return;
-        }
-
-        // Physical privacy tombstone: erase entity immediately and block future assertions
+        // Irreversible privacy tombstone covering ALL entity classes (windows, asks, workers)
         if (d.op == .tombstone) {
-            const w: usize = @intCast(d.entity % MAX_WINDOWS);
-            self.tombstone_win_mask |= (@as(u64, 1) << @intCast(w));
-            if (self.win_present[w] != 0) {
-                self.applyWinJoinDelta(w, self.win_ws[w], -1);
-                self.win_present[w] = 0;
-                self.win_focus[w] = 0;
+            switch (d.attr_id) {
+                ATTR_VARV_ASK_GROUP => {
+                    const a: usize = @intCast(d.entity % self.ask_cap);
+                    self.tombstone_ask_mask |= (@as(u64, 1) << @intCast(a));
+                    if (self.ask_present[a] != 0) {
+                        self.updateGroupCount(self.ask_group_key[a], -1);
+                        self.ask_present[a] = 0;
+                        self.cur_open_asks = dbsp.dbsp_integrate_step(self.cur_open_asks, -1);
+                    }
+                },
+                ATTR_SYN_WORKER_ACT, ATTR_PROC_CPU_PCT => {
+                    const w: usize = @intCast(d.entity % self.worker_cap);
+                    self.tombstone_worker_mask |= (@as(u16, 1) << @intCast(w));
+                    self.worker_present[w] = 0;
+                    self.worker_pcore[w] = 0;
+                    self.propagateWorkerSupport(w);
+                },
+                else => {
+                    const w: usize = @intCast(d.entity % self.win_cap);
+                    self.tombstone_win_mask |= (@as(u64, 1) << @intCast(w));
+                    if (self.win_present[w] != 0) {
+                        self.applyWinJoinDelta(w, self.win_ws[w], -1);
+                        self.win_present[w] = 0;
+                        self.win_focus[w] = 0;
+                    }
+                },
             }
-            if (undo_out) |out| out.* = u;
+            if (undo_ring) |ur| ur.push(u);
             return;
         }
 
+        // Both `.assert` and `.keyframe` are value-carrying!
         switch (d.attr_id) {
-            ATTR_SEGEL_WIN_WS => {
-                const w: usize = @intCast(d.entity % MAX_WINDOWS);
+            ATTR_SYN_WIN_WS => {
+                const w: usize = @intCast(d.entity % self.win_cap);
                 if ((self.tombstone_win_mask & (@as(u64, 1) << @intCast(w))) != 0) {
-                    if (undo_out) |out| out.* = u;
+                    if (undo_ring) |ur| ur.push(u);
                     return;
                 }
                 u.prev_present = self.win_present[w];
@@ -637,7 +927,7 @@ const StromEngine = struct {
                     }
                     u.new_present = 0;
                 } else {
-                    const new_ws: u8 = @intCast(d.val_raw % MAX_WORKSPACES);
+                    const new_ws: u8 = @intCast(d.val_raw % self.ws_cap);
                     if (self.win_present[w] != 0) {
                         if (self.win_ws[w] != new_ws) {
                             self.applyWinJoinDelta(w, self.win_ws[w], -1);
@@ -654,10 +944,10 @@ const StromEngine = struct {
                 }
             },
 
-            ATTR_SEGEL_WIN_FOCUS => {
-                const w: usize = @intCast(d.entity % MAX_WINDOWS);
+            ATTR_SEGEL_FOCUS => {
+                const w: usize = @intCast(d.entity % self.win_cap);
                 if ((self.tombstone_win_mask & (@as(u64, 1) << @intCast(w))) != 0) {
-                    if (undo_out) |out| out.* = u;
+                    if (undo_ring) |ur| ur.push(u);
                     return;
                 }
                 const old_f = self.win_focus[w];
@@ -670,29 +960,29 @@ const StromEngine = struct {
                     self.win_focus[w] = new_f;
                     if (self.win_present[w] != 0 and self.thermal_hot > 0) {
                         const ws = self.win_ws[w];
-                        if (ws < MAX_WORKSPACES and self.ws_present[ws] != 0) {
-                            const df: i64 = @as(i64, new_f) - @as(i64, old_f);
-                            self.join_focused_hot_rows = dbsp.zset_add(self.join_focused_hot_rows, df);
+                        if (ws < self.ws_cap and self.ws_present[ws] != 0) {
+                            const df = dbsp.dbsp_diff_step(@as(i64, old_f), @as(i64, new_f));
+                            self.join_focused_hot_rows = dbsp.dbsp_integrate_step(self.join_focused_hot_rows, df);
                             self.join_delta_emits += 1;
                         }
                     }
                 }
             },
 
-            ATTR_SEGEL_WS_LAYOUT => {
-                const ws: usize = @intCast(d.entity % MAX_WORKSPACES);
+            ATTR_SYN_WS_LAYOUT => {
+                const ws: usize = @intCast(d.entity % self.ws_cap);
                 u.prev_present = self.ws_present[ws];
                 u.prev_val = self.ws_layout[ws];
                 if (d.op == .retract) {
                     if (self.ws_present[ws] != 0) {
                         const old_lay = self.ws_layout[ws];
-                        for (0..MAX_WINDOWS) |w| {
+                        for (0..self.win_cap) |w| {
                             if (self.win_present[w] != 0 and self.win_ws[w] == ws) {
-                                self.join_live_rows = dbsp.zset_add(self.join_live_rows, -1);
-                                self.join_by_layout[old_lay] = dbsp.zset_add(self.join_by_layout[old_lay], -1);
+                                self.join_live_rows = dbsp.dbsp_integrate_step(self.join_live_rows, -1);
+                                self.join_by_layout[old_lay] = dbsp.dbsp_integrate_step(self.join_by_layout[old_lay], -1);
                                 if (self.thermal_hot > 0) {
-                                    self.join_hot_by_layout[old_lay] = dbsp.zset_add(self.join_hot_by_layout[old_lay], -1);
-                                    if (self.win_focus[w] != 0) self.join_focused_hot_rows = dbsp.zset_add(self.join_focused_hot_rows, -1);
+                                    self.join_hot_by_layout[old_lay] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[old_lay], -1);
+                                    if (self.win_focus[w] != 0) self.join_focused_hot_rows = dbsp.dbsp_integrate_step(self.join_focused_hot_rows, -1);
                                 }
                             }
                         }
@@ -705,13 +995,13 @@ const StromEngine = struct {
                     if (self.ws_present[ws] == 0) {
                         self.ws_present[ws] = 1;
                         self.ws_layout[ws] = new_lay;
-                        for (0..MAX_WINDOWS) |w| {
+                        for (0..self.win_cap) |w| {
                             if (self.win_present[w] != 0 and self.win_ws[w] == ws) {
-                                self.join_live_rows = dbsp.zset_add(self.join_live_rows, 1);
-                                self.join_by_layout[new_lay] = dbsp.zset_add(self.join_by_layout[new_lay], 1);
+                                self.join_live_rows = dbsp.dbsp_integrate_step(self.join_live_rows, 1);
+                                self.join_by_layout[new_lay] = dbsp.dbsp_integrate_step(self.join_by_layout[new_lay], 1);
                                 if (self.thermal_hot > 0) {
-                                    self.join_hot_by_layout[new_lay] = dbsp.zset_add(self.join_hot_by_layout[new_lay], 1);
-                                    if (self.win_focus[w] != 0) self.join_focused_hot_rows = dbsp.zset_add(self.join_focused_hot_rows, 1);
+                                    self.join_hot_by_layout[new_lay] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[new_lay], 1);
+                                    if (self.win_focus[w] != 0) self.join_focused_hot_rows = dbsp.dbsp_integrate_step(self.join_focused_hot_rows, 1);
                                 }
                             }
                         }
@@ -720,15 +1010,16 @@ const StromEngine = struct {
                         const old_lay = self.ws_layout[ws];
                         self.ws_layout[ws] = new_lay;
                         var moved: i64 = 0;
-                        for (0..MAX_WINDOWS) |w| {
+                        for (0..self.win_cap) |w| {
                             if (self.win_present[w] != 0 and self.win_ws[w] == ws) moved += 1;
                         }
                         if (moved > 0) {
-                            self.join_by_layout[old_lay] = dbsp.zset_add(self.join_by_layout[old_lay], dbsp.zset_neg(moved));
-                            self.join_by_layout[new_lay] = dbsp.zset_add(self.join_by_layout[new_lay], moved);
+                            const neg_moved = dbsp.zset_neg(moved);
+                            self.join_by_layout[old_lay] = dbsp.dbsp_integrate_step(self.join_by_layout[old_lay], neg_moved);
+                            self.join_by_layout[new_lay] = dbsp.dbsp_integrate_step(self.join_by_layout[new_lay], moved);
                             if (self.thermal_hot > 0) {
-                                self.join_hot_by_layout[old_lay] = dbsp.zset_add(self.join_hot_by_layout[old_lay], dbsp.zset_neg(moved));
-                                self.join_hot_by_layout[new_lay] = dbsp.zset_add(self.join_hot_by_layout[new_lay], moved);
+                                self.join_hot_by_layout[old_lay] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[old_lay], neg_moved);
+                                self.join_hot_by_layout[new_lay] = dbsp.dbsp_integrate_step(self.join_hot_by_layout[new_lay], moved);
                             }
                             self.join_delta_emits += 1;
                         }
@@ -738,85 +1029,76 @@ const StromEngine = struct {
                 }
             },
 
-            ATTR_OBS_SOC_TEMP => {
+            ATTR_OBS_TEMP_MAX_C => {
                 u.prev_present = 1;
                 u.prev_val = @intCast(self.soc_temp);
                 const new_temp: i64 = @intCast(d.val_raw);
                 u.new_present = 1;
                 u.new_val = @intCast(new_temp);
-                self.updateThermalHot(new_temp, self.psi_ms);
+                self.updateThermalHot(new_temp, self.psi_ms, d.tx_ns);
 
                 if (record_obs_ring) {
-                    // Sliding-window compaction backed by Z3-verified WindowRingState!
                     const slot = dbsp.window_write_slot(&self.obs_ring_state);
                     const evicted = dbsp.window_push_step(&self.obs_ring_state);
                     if (evicted) {
                         const old_s = self.obs_ring_buf[slot];
-                        // Retract evicted sample (-weight) from sliding window aggregates
-                        self.obs_window_temp_sum = dbsp.zset_add(self.obs_window_temp_sum, dbsp.zset_neg(old_s.temp));
-                        self.obs_window_hot_count = dbsp.zset_add(self.obs_window_hot_count, dbsp.zset_neg(old_s.was_hot));
+                        self.obs_window_temp_sum = dbsp.zset_add_sat(self.obs_window_temp_sum, dbsp.zset_neg(old_s.temp));
+                        self.obs_window_hot_count = dbsp.zset_add_sat(self.obs_window_hot_count, dbsp.zset_neg(old_s.was_hot));
                     }
                     const is_hot = dbsp.threshold_weight(new_temp, THERMAL_TEMP_THRESH);
                     self.obs_ring_buf[slot] = .{ .temp = new_temp, .psi = self.psi_ms, .was_hot = is_hot };
-                    self.obs_window_temp_sum = dbsp.zset_add(self.obs_window_temp_sum, new_temp);
-                    self.obs_window_hot_count = dbsp.zset_add(self.obs_window_hot_count, is_hot);
+                    self.obs_window_temp_sum = dbsp.zset_add_sat(self.obs_window_temp_sum, new_temp);
+                    self.obs_window_hot_count = dbsp.zset_add_sat(self.obs_window_hot_count, is_hot);
                 }
             },
 
-            ATTR_OBS_PSI_SOME => {
+            ATTR_OBS_PSI_SOME_MS => {
                 u.prev_present = 1;
                 u.prev_val = @intCast(self.psi_ms);
                 const new_psi: i64 = @intCast(d.val_raw);
                 u.new_present = 1;
                 u.new_val = @intCast(new_psi);
-                self.updateThermalHot(self.soc_temp, new_psi);
+                self.updateThermalHot(self.soc_temp, new_psi, d.tx_ns);
             },
 
-            ATTR_VARV_ASK_CLASS => {
-                const a: usize = @intCast(d.entity % MAX_ASKS);
+            ATTR_VARV_ASK_GROUP => {
+                const a: usize = @intCast(d.entity % self.ask_cap);
+                if ((self.tombstone_ask_mask & (@as(u64, 1) << @intCast(a))) != 0) {
+                    if (undo_ring) |ur| ur.push(u);
+                    return;
+                }
                 u.prev_present = self.ask_present[a];
-                u.prev_val = self.ask_class[a];
+                u.prev_val = self.ask_group_key[a];
                 if (d.op == .retract) {
                     if (self.ask_present[a] != 0) {
-                        const cls = self.ask_class[a];
-                        const prev_c = self.class_counts[cls];
-                        const dd = dbsp.distinct_delta(prev_c, -1);
-                        self.class_counts[cls] = dbsp.zset_add(prev_c, -1);
-                        self.open_batches = dbsp.zset_add(self.open_batches, dd);
+                        self.updateGroupCount(self.ask_group_key[a], -1);
                         self.ask_present[a] = 0;
-                        self.cur_open_asks = dbsp.zset_add(self.cur_open_asks, -1);
+                        self.cur_open_asks = dbsp.dbsp_integrate_step(self.cur_open_asks, -1);
                     }
                     u.new_present = 0;
                 } else {
-                    const new_cls: u8 = @intCast(d.val_raw % MAX_ASK_CLASSES);
+                    const new_key: u32 = @intCast(d.val_raw & 0xffff_ffff);
                     if (self.ask_present[a] != 0) {
-                        const old_cls = self.ask_class[a];
-                        if (old_cls != new_cls) {
-                            const dd1 = dbsp.distinct_delta(self.class_counts[old_cls], -1);
-                            self.class_counts[old_cls] = dbsp.zset_add(self.class_counts[old_cls], -1);
-                            self.open_batches = dbsp.zset_add(self.open_batches, dd1);
-
-                            const dd2 = dbsp.distinct_delta(self.class_counts[new_cls], 1);
-                            self.class_counts[new_cls] = dbsp.zset_add(self.class_counts[new_cls], 1);
-                            self.open_batches = dbsp.zset_add(self.open_batches, dd2);
-                            self.ask_class[a] = new_cls;
+                        const old_key = self.ask_group_key[a];
+                        if (old_key != new_key) {
+                            self.updateGroupCount(old_key, -1);
+                            self.updateGroupCount(new_key, 1);
+                            self.ask_group_key[a] = new_key;
                         }
                     } else {
-                        const dd = dbsp.distinct_delta(self.class_counts[new_cls], 1);
-                        self.class_counts[new_cls] = dbsp.zset_add(self.class_counts[new_cls], 1);
-                        self.open_batches = dbsp.zset_add(self.open_batches, dd);
+                        self.updateGroupCount(new_key, 1);
                         self.ask_present[a] = 1;
-                        self.ask_class[a] = new_cls;
-                        self.cur_open_asks = dbsp.zset_add(self.cur_open_asks, 1);
+                        self.ask_group_key[a] = new_key;
+                        self.cur_open_asks = dbsp.dbsp_integrate_step(self.cur_open_asks, 1);
                         if (self.cur_open_asks > self.peak_open_asks) self.peak_open_asks = self.cur_open_asks;
-                        if (self.open_batches > self.peak_open_batches) self.peak_open_batches = self.open_batches;
+                        if (self.open_groups > self.peak_open_groups) self.peak_open_groups = self.open_groups;
                     }
                     u.new_present = 1;
-                    u.new_val = new_cls;
+                    u.new_val = new_key;
                 }
             },
 
-            ATTR_JJ_CHANGE => {
+            ATTR_SYN_JJ_CHANGE => {
                 const c: usize = @intCast(d.entity % MAX_CHANGES);
                 u.prev_present = self.jj_active[c];
                 u.prev_val = self.jj_active[c];
@@ -833,7 +1115,7 @@ const StromEngine = struct {
                 }
             },
 
-            ATTR_BAZEL_ACTION => {
+            ATTR_SYN_BAZEL_ACTION => {
                 const a: usize = @intCast(d.entity % MAX_ACTIONS);
                 u.prev_present = self.action_present[a];
                 u.prev_val = self.action_change[a];
@@ -849,8 +1131,12 @@ const StromEngine = struct {
                 self.propagateActionSupport(a);
             },
 
-            ATTR_VARV_WORKER_ACT => {
-                const w: usize = @intCast(d.entity % MAX_WORKERS);
+            ATTR_SYN_WORKER_ACT => {
+                const w: usize = @intCast(d.entity % self.worker_cap);
+                if ((self.tombstone_worker_mask & (@as(u16, 1) << @intCast(w))) != 0) {
+                    if (undo_ring) |ur| ur.push(u);
+                    return;
+                }
                 u.prev_present = self.worker_present[w];
                 u.prev_val = self.worker_action[w];
                 if (d.op == .retract) {
@@ -865,8 +1151,12 @@ const StromEngine = struct {
                 self.propagateWorkerSupport(w);
             },
 
-            ATTR_J313_PCORE_PCT => {
-                const w: usize = @intCast(d.entity % MAX_WORKERS);
+            ATTR_PROC_CPU_PCT => {
+                const w: usize = @intCast(d.entity % self.worker_cap);
+                if ((self.tombstone_worker_mask & (@as(u16, 1) << @intCast(w))) != 0) {
+                    if (undo_ring) |ur| ur.push(u);
+                    return;
+                }
                 u.prev_present = 1;
                 u.prev_val = @intCast(self.worker_pcore[w]);
                 const new_pct: i64 = if (d.op == .retract) 0 else @intCast(d.val_raw);
@@ -880,12 +1170,11 @@ const StromEngine = struct {
             else => {},
         }
 
-        if (undo_out) |out| out.* = u;
+        if (undo_ring) |ur| ur.push(u);
     }
 
-    /// Apply the exact DBSP inverse delta of `u` (stepping backward by 1 Datom).
     pub fn applyInverseUndo(self: *StromEngine, u: *const UndoEntry) void {
-        if (u.op == .keyframe or u.op == .tombstone) return;
+        if (u.op == .tombstone) return;
         const synthetic = Datom{
             .tx_ns = 0,
             .tx_seq = 0,
@@ -912,10 +1201,8 @@ const StromEngine = struct {
             .soc_temp = self.soc_temp,
             .psi_ms = self.psi_ms,
             .thermal_hot = self.thermal_hot,
-            .ask_class = self.ask_class,
+            .ask_group_key = self.ask_group_key,
             .ask_present = self.ask_present,
-            .class_counts = self.class_counts,
-            .open_batches = self.open_batches,
             .jj_active = self.jj_active,
             .action_change = self.action_change,
             .action_present = self.action_present,
@@ -923,10 +1210,18 @@ const StromEngine = struct {
             .worker_present = self.worker_present,
             .worker_pcore = self.worker_pcore,
             .tombstone_win_mask = self.tombstone_win_mask,
+            .tombstone_ask_mask = self.tombstone_ask_mask,
+            .tombstone_worker_mask = self.tombstone_worker_mask,
         };
     }
 
-    pub fn restoreKeyframe(self: *StromEngine, kf: *const KeyframeSnapshot, global_tombstone_mask: u64) void {
+    pub fn restoreKeyframe(
+        self: *StromEngine,
+        kf: *const KeyframeSnapshot,
+        tomb_win: u64,
+        tomb_ask: u64,
+        tomb_wrk: u16,
+    ) void {
         self.win_ws = kf.win_ws;
         self.win_present = kf.win_present;
         self.win_focus = kf.win_focus;
@@ -935,7 +1230,7 @@ const StromEngine = struct {
         self.soc_temp = kf.soc_temp;
         self.psi_ms = kf.psi_ms;
         self.thermal_hot = kf.thermal_hot;
-        self.ask_class = kf.ask_class;
+        self.ask_group_key = kf.ask_group_key;
         self.ask_present = kf.ask_present;
         self.jj_active = kf.jj_active;
         self.action_change = kf.action_change;
@@ -943,27 +1238,66 @@ const StromEngine = struct {
         self.worker_action = kf.worker_action;
         self.worker_present = kf.worker_present;
         self.worker_pcore = kf.worker_pcore;
-        self.tombstone_win_mask = global_tombstone_mask;
-        // Enforce monotonic privacy tombstone erasure across historical keyframes
-        for (0..MAX_WINDOWS) |w| {
-            if ((global_tombstone_mask & (@as(u64, 1) << @intCast(w))) != 0) {
+        self.tombstone_win_mask = tomb_win;
+        self.tombstone_ask_mask = tomb_ask;
+        self.tombstone_worker_mask = tomb_wrk;
+        for (0..self.win_cap) |w| {
+            if ((tomb_win & (@as(u64, 1) << @intCast(w))) != 0) {
                 self.win_present[w] = 0;
                 self.win_focus[w] = 0;
+            }
+        }
+        for (0..self.ask_cap) |a| {
+            if ((tomb_ask & (@as(u64, 1) << @intCast(a))) != 0) {
+                self.ask_present[a] = 0;
+            }
+        }
+        for (0..self.worker_cap) |w| {
+            if ((tomb_wrk & (@as(u16, 1) << @intCast(w))) != 0) {
+                self.worker_present[w] = 0;
+                self.worker_pcore[w] = 0;
             }
         }
         self.rebuildDerivedFromBase();
     }
 
-    /// Deterministic FNV-1a 64-bit hash over ALL materialized standing view outputs (A, B, C).
-    pub fn viewStateHash(self: *const StromEngine) u64 {
+    /// Full state hash covering BOTH base tables AND derived standing-view outputs!
+    /// Used by the independent ground-truth log-replay oracle across all 100 random jumps.
+    pub fn fullStateHash(self: *const StromEngine) u64 {
         var h: u64 = 0xcbf29ce484222325;
+        // Base tables
+        for (0..self.win_cap) |w| {
+            h = fnvMix(h, self.win_present[w]);
+            if (self.win_present[w] != 0) h = fnvMix(h, self.win_ws[w]);
+            h = fnvMix(h, self.win_focus[w]);
+        }
+        for (0..self.ws_cap) |ws| {
+            h = fnvMix(h, self.ws_present[ws]);
+            if (self.ws_present[ws] != 0) h = fnvMix(h, self.ws_layout[ws]);
+        }
+        h = fnvMix(h, @bitCast(self.soc_temp));
+        h = fnvMix(h, @bitCast(self.psi_ms));
+        for (0..self.ask_cap) |a| {
+            h = fnvMix(h, self.ask_present[a]);
+            if (self.ask_present[a] != 0) h = fnvMix(h, self.ask_group_key[a]);
+        }
+        for (0..MAX_CHANGES) |c| h = fnvMix(h, self.jj_active[c]);
+        for (0..MAX_ACTIONS) |a| {
+            h = fnvMix(h, self.action_present[a]);
+            if (self.action_present[a] != 0) h = fnvMix(h, self.action_change[a]);
+        }
+        for (0..self.worker_cap) |w| {
+            h = fnvMix(h, self.worker_present[w]);
+            if (self.worker_present[w] != 0) h = fnvMix(h, self.worker_action[w]);
+            h = fnvMix(h, @bitCast(self.worker_pcore[w]));
+        }
+        // Derived outputs
         h = fnvMix(h, @bitCast(self.join_live_rows));
         h = fnvMix(h, @bitCast(self.join_focused_hot_rows));
         h = fnvMix(h, @bitCast(self.thermal_hot));
         for (self.join_by_layout) |v| h = fnvMix(h, @bitCast(v));
         for (self.join_hot_by_layout) |v| h = fnvMix(h, @bitCast(v));
-        for (self.class_counts) |v| h = fnvMix(h, @bitCast(v));
-        h = fnvMix(h, @bitCast(self.open_batches));
+        h = fnvMix(h, @bitCast(self.open_groups));
         h = fnvMix(h, @bitCast(self.cur_open_asks));
         h = fnvMix(h, @bitCast(self.hog_total_support));
         h = fnvMix(h, @bitCast(self.thermal_throttle_support));
@@ -971,46 +1305,69 @@ const StromEngine = struct {
         return h;
     }
 
-    /// Differential oracle check: recompute all 3 derived views from scratch over
-    /// base tables and verify 100% bit-exact agreement with incrementally maintained state.
     pub fn verifyDifferentialOracle(self: *const StromEngine) bool {
         var oracle = self.*;
         oracle.rebuildDerivedFromBase();
-        return self.join_live_rows == oracle.join_live_rows and
-            self.join_focused_hot_rows == oracle.join_focused_hot_rows and
-            std.mem.eql(i64, &self.join_by_layout, &oracle.join_by_layout) and
-            std.mem.eql(i64, &self.join_hot_by_layout, &oracle.join_hot_by_layout) and
-            std.mem.eql(i64, &self.class_counts, &oracle.class_counts) and
-            self.open_batches == oracle.open_batches and
-            self.cur_open_asks == oracle.cur_open_asks and
-            self.hog_total_support == oracle.hog_total_support and
-            self.thermal_throttle_support == oracle.thermal_throttle_support and
-            self.thermal_throttle_believed == oracle.thermal_throttle_believed;
+        return self.fullStateHash() == oracle.fullStateHash();
+    }
+
+    /// Verifies sliding-window aggregates (`obs_window_temp_sum`, `obs_window_hot_count`)
+    /// directly against the physical ring contents (fixes audit finding m3!).
+    pub fn verifySlidingWindowOracle(self: *const StromEngine) bool {
+        var ref_temp_sum: i64 = 0;
+        var ref_hot_cnt: i64 = 0;
+        const n: usize = @intCast(self.obs_ring_state.count);
+        const cap: usize = @intCast(self.obs_ring_state.cap);
+        const head: usize = @intCast(self.obs_ring_state.head);
+        for (0..n) |i| {
+            const slot = (head + i) % cap;
+            ref_temp_sum += self.obs_ring_buf[slot].temp;
+            ref_hot_cnt += self.obs_ring_buf[slot].was_hot;
+        }
+        return (ref_temp_sum == self.obs_window_temp_sum) and (ref_hot_cnt == self.obs_window_hot_count);
     }
 };
 
+/// Independent ground-truth log replay oracle (replays raw_datoms[0..target_tx] from scratch
+/// onto a fresh engine with global tombstones enforced — fixes audit findings M6 & m8!).
+fn replayLogOracle(
+    raw_datoms: []const Datom,
+    target_tx: usize,
+    tomb_win: u64,
+    tomb_ask: u64,
+    tomb_wrk: u16,
+) u64 {
+    var ref = StromEngine.init();
+    ref.tombstone_win_mask = tomb_win;
+    ref.tombstone_ask_mask = tomb_ask;
+    ref.tombstone_worker_mask = tomb_wrk;
+    for (raw_datoms[0..target_tx]) |*d| {
+        ref.applyBaseOnly(d);
+    }
+    ref.rebuildDerivedFromBase();
+    return ref.fullStateHash();
+}
+
 // ============================================================================
-// 7. Synthetic Workload Generator (200,000 Realistic Multi-Producer Datoms)
+// 7. Synthetic Multi-View Workload Generator (200,000 Datoms)
 // ============================================================================
 
-fn generateWorkload(datoms: []Datom) void {
+fn generateWorkload(datoms: []Datom, win_cap: usize, ws_cap: usize, ask_cap: usize, worker_cap: usize) void {
     var rng = SplitMix64{ .state = 0x5752_4F4D_2026_0004 };
     var tx_ns: i64 = 1_760_000_000_000_000_000;
     var seq: u64 = 1;
 
-    // Seed initial workspaces [0..7], 64 agent asks (proving 64 -> 6 compression),
-    // and causal TMS chain entities in the first 100 datoms.
     var idx: usize = 0;
-    for (0..MAX_WORKSPACES) |ws| {
+    for (0..ws_cap) |ws| {
         datoms[idx] = .{
             .tx_ns = tx_ns,
             .tx_seq = seq,
             .entity = ws,
             .val_raw = ws % MAX_LAYOUTS,
-            .attr_id = ATTR_SEGEL_WS_LAYOUT,
+            .attr_id = ATTR_SYN_WS_LAYOUT,
             .val_len = 0,
             .val_kind = .snabb_imm,
-            .op = .assert,
+            .op = .keyframe, // value-carrying keyframe!
             .producer = @intFromEnum(Producer.segel),
             .flags = 0,
         };
@@ -1018,14 +1375,20 @@ fn generateWorkload(datoms: []Datom) void {
         seq += 1;
         tx_ns += 1000;
     }
-    // Open all 64 worker asks into 6 equivalence classes right away
-    for (0..MAX_ASKS) |ask| {
+
+    // Seed skewed/clustered group keys across `ask_cap` asks (e.g., 80% in top 6 incident
+    // signatures, 20% in long-tail signatures [7..24]) — NO artificial mod-6 ceiling!
+    for (0..ask_cap) |ask| {
+        const gkey: u32 = if (rng.range(100) < 80)
+            @intCast(0x1000 + rng.range(6))
+        else
+            @intCast(0x2000 + rng.range(18));
         datoms[idx] = .{
             .tx_ns = tx_ns,
             .tx_seq = seq,
             .entity = ask,
-            .val_raw = ask % MAX_ASK_CLASSES,
-            .attr_id = ATTR_VARV_ASK_CLASS,
+            .val_raw = gkey,
+            .attr_id = ATTR_VARV_ASK_GROUP,
             .val_len = 0,
             .val_kind = .snabb_imm,
             .op = .assert,
@@ -1037,28 +1400,24 @@ fn generateWorkload(datoms: []Datom) void {
         tx_ns += 1000;
     }
 
-    // Fill remaining stream up to TOTAL_DATOMS with realistic OS event mix:
-    //   35% obs thermal/PSI telemetry (high-churn sliding-window compaction!)
-    //   25% segel window moves / focus / workspace layout mutations
-    //   20% varv agent ask opens / re-classifications / batch resolutions
-    //   20% Radul-Sussman TMS causal chain events (jj -> bazel -> worker -> j313 pcore)
     while (idx < datoms.len) : ({
         idx += 1;
         seq += 1;
-        tx_ns += 50_000; // 50 us spacing
+        tx_ns += 50_000;
     }) {
-        // Periodic keyframe marker at epoch boundaries
+        // Periodic value-carrying keyframe at epoch boundaries (asserts workspace layout + marks epoch)
         if (idx % (BATCHES_PER_EPOCH * BATCH_SIZE) == 0) {
+            const ws = (idx / (BATCHES_PER_EPOCH * BATCH_SIZE)) % ws_cap;
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = 0,
-                .val_raw = idx / (BATCHES_PER_EPOCH * BATCH_SIZE),
-                .attr_id = ATTR_KEYFRAME_MARK,
+                .entity = ws,
+                .val_raw = rng.range(MAX_LAYOUTS),
+                .attr_id = ATTR_SYN_WS_LAYOUT,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .keyframe,
-                .producer = @intFromEnum(Producer.factd),
+                .producer = @intFromEnum(Producer.segel),
                 .flags = 0,
             };
             continue;
@@ -1066,14 +1425,13 @@ fn generateWorkload(datoms: []Datom) void {
 
         const r = rng.range(100);
         if (r < 25) {
-            // obs soc temp oscillating between 48C and 94C (triggers thermal transitions)
-            const temp = 480 + rng.range(460);
+            const temp = 480 + rng.range(420); // 48.0 C .. 90.0 C
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
                 .entity = 1,
                 .val_raw = temp,
-                .attr_id = ATTR_OBS_SOC_TEMP,
+                .attr_id = ATTR_OBS_TEMP_MAX_C,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .assert,
@@ -1081,13 +1439,12 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 35) {
-            // obs memory PSI some_ms [0..35]
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
                 .entity = 1,
-                .val_raw = rng.range(36),
-                .attr_id = ATTR_OBS_PSI_SOME,
+                .val_raw = rng.range(25),
+                .attr_id = ATTR_OBS_PSI_SOME_MS,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .assert,
@@ -1095,15 +1452,13 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 48) {
-            // segel window workspace assignment / close
-            const w = rng.range(MAX_WINDOWS);
             const is_ret = rng.range(10) == 0;
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = w,
-                .val_raw = rng.range(MAX_WORKSPACES),
-                .attr_id = ATTR_SEGEL_WIN_WS,
+                .entity = rng.range(win_cap),
+                .val_raw = rng.range(ws_cap),
+                .attr_id = ATTR_SYN_WIN_WS,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = if (is_ret) .retract else .assert,
@@ -1111,13 +1466,12 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 56) {
-            // segel window focus toggle
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = rng.range(MAX_WINDOWS),
+                .entity = rng.range(win_cap),
                 .val_raw = rng.range(2),
-                .attr_id = ATTR_SEGEL_WIN_FOCUS,
+                .attr_id = ATTR_SEGEL_FOCUS,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .assert,
@@ -1125,13 +1479,12 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 60) {
-            // segel workspace layout change
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = rng.range(MAX_WORKSPACES),
+                .entity = rng.range(ws_cap),
                 .val_raw = rng.range(MAX_LAYOUTS),
-                .attr_id = ATTR_SEGEL_WS_LAYOUT,
+                .attr_id = ATTR_SYN_WS_LAYOUT,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .assert,
@@ -1139,15 +1492,17 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 80) {
-            // varv ask open / retract across 64 concurrent agent asks
-            const ask = rng.range(MAX_ASKS);
             const is_ret = rng.range(3) == 0;
+            const gkey: u32 = if (rng.range(100) < 80)
+                @intCast(0x1000 + rng.range(6))
+            else
+                @intCast(0x2000 + rng.range(18));
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = ask,
-                .val_raw = rng.range(MAX_ASK_CLASSES),
-                .attr_id = ATTR_VARV_ASK_CLASS,
+                .entity = rng.range(ask_cap),
+                .val_raw = gkey,
+                .attr_id = ATTR_VARV_ASK_GROUP,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = if (is_ret) .retract else .assert,
@@ -1155,15 +1510,13 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 85) {
-            // TMS: jj_change assert / retract
-            const c = rng.range(MAX_CHANGES);
             const is_ret = rng.range(4) == 0;
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = c,
+                .entity = rng.range(MAX_CHANGES),
                 .val_raw = 1,
-                .attr_id = ATTR_JJ_CHANGE,
+                .attr_id = ATTR_SYN_JJ_CHANGE,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = if (is_ret) .retract else .assert,
@@ -1171,15 +1524,13 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 90) {
-            // TMS: bazel_action -> jj_change
-            const a = rng.range(MAX_ACTIONS);
             const is_ret = rng.range(4) == 0;
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = a,
+                .entity = rng.range(MAX_ACTIONS),
                 .val_raw = rng.range(MAX_CHANGES),
-                .attr_id = ATTR_BAZEL_ACTION,
+                .attr_id = ATTR_SYN_BAZEL_ACTION,
                 .val_len = 0,
                 .val_kind = .entity_ref,
                 .op = if (is_ret) .retract else .assert,
@@ -1187,15 +1538,13 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else if (r < 95) {
-            // TMS: varv_worker -> bazel_action
-            const w = rng.range(MAX_WORKERS);
             const is_ret = rng.range(4) == 0;
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = w,
+                .entity = rng.range(worker_cap),
                 .val_raw = rng.range(MAX_ACTIONS),
-                .attr_id = ATTR_VARV_WORKER_ACT,
+                .attr_id = ATTR_SYN_WORKER_ACT,
                 .val_len = 0,
                 .val_kind = .entity_ref,
                 .op = if (is_ret) .retract else .assert,
@@ -1203,13 +1552,12 @@ fn generateWorkload(datoms: []Datom) void {
                 .flags = 0,
             };
         } else {
-            // TMS: obs j313 P-core hogging pct [10..260]
             datoms[idx] = .{
                 .tx_ns = tx_ns,
                 .tx_seq = seq,
-                .entity = rng.range(MAX_WORKERS),
+                .entity = rng.range(worker_cap),
                 .val_raw = 10 + rng.range(250),
-                .attr_id = ATTR_J313_PCORE_PCT,
+                .attr_id = ATTR_PROC_CPU_PCT,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
                 .op = .assert,
@@ -1221,224 +1569,496 @@ fn generateWorkload(datoms: []Datom) void {
 }
 
 // ============================================================================
-// 8. Standalone Radul-Sussman TMS Multi-Cause & Auto-Retraction Scenario Test
+// 8. Standalone Scenarios:
+//    (a) 4-Level Causal Ref-Count Provenance + Auto-Retraction
+//    (b) Schmitt-Trigger Hysteresis (72 C / 65 C, 15 s dwell — anti-flapping)
+//    (c) Adversarial Uniform-Key View B Grouping (64 distinct keys -> 64 groups!)
 // ============================================================================
 
-fn runTmsScenarioVerification() bool {
-    var eng = StromEngine.init();
-    var tx: u64 = 1;
-    const emit = struct {
-        fn go(e: *StromEngine, t: *u64, ent: u64, attr: u32, val: u64, op: OpKind) void {
+fn runStandaloneScenarios() bool {
+    // (a) Causal ref-count multi-cause provenance & auto-retraction
+    {
+        var eng = StromEngine.init();
+        var tx: u64 = 1;
+        const emit = struct {
+            fn go(e: *StromEngine, t: *u64, ent: u64, attr: u32, val: u64, op: OpKind) void {
+                const d = Datom{
+                    .tx_ns = @intCast(t.* * 1_000_000_000),
+                    .tx_seq = t.*,
+                    .entity = ent,
+                    .val_raw = val,
+                    .attr_id = attr,
+                    .val_len = 0,
+                    .val_kind = .snabb_imm,
+                    .op = op,
+                    .producer = @intFromEnum(Producer.varv),
+                    .flags = 0,
+                };
+                t.* += 1;
+                e.ingestDatom(&d, null, false);
+            }
+        }.go;
+
+        emit(&eng, &tx, 7, ATTR_SYN_JJ_CHANGE, 1, .assert);
+        emit(&eng, &tx, 3, ATTR_SYN_BAZEL_ACTION, 7, .assert);
+        emit(&eng, &tx, 2, ATTR_SYN_WORKER_ACT, 3, .assert);
+        emit(&eng, &tx, 2, ATTR_PROC_CPU_PCT, 185, .assert);
+
+        emit(&eng, &tx, 9, ATTR_SYN_JJ_CHANGE, 1, .assert);
+        emit(&eng, &tx, 5, ATTR_SYN_BAZEL_ACTION, 9, .assert);
+        emit(&eng, &tx, 4, ATTR_SYN_WORKER_ACT, 5, .assert);
+        emit(&eng, &tx, 4, ATTR_PROC_CPU_PCT, 140, .assert);
+
+        // Below 72.0 C (68.0 C) -> NOT believed
+        emit(&eng, &tx, 1, ATTR_OBS_TEMP_MAX_C, 680, .assert);
+        if (eng.thermal_throttle_believed != 0) return false;
+
+        // Crosses 72.0 C (74.5 C) -> believed with 2 hogs
+        emit(&eng, &tx, 1, ATTR_OBS_TEMP_MAX_C, 745, .assert);
+        const t1 = eng.traceThermalProvenance();
+        if (!t1.active or t1.active_hog_count != 2 or t1.worker_id != 2 or t1.action_id != 3 or t1.change_id != 7) return false;
+
+        // Retract chain #1 -> persists with chain #2
+        emit(&eng, &tx, 7, ATTR_SYN_JJ_CHANGE, 0, .retract);
+        const t2 = eng.traceThermalProvenance();
+        if (!t2.active or t2.active_hog_count != 1 or t2.worker_id != 4 or t2.action_id != 5 or t2.change_id != 9) return false;
+
+        // Retract chain #2 -> automatically retracts
+        emit(&eng, &tx, 9, ATTR_SYN_JJ_CHANGE, 0, .retract);
+        const t3 = eng.traceThermalProvenance();
+        if (t3.active or eng.thermal_throttle_believed != 0 or eng.thermal_throttle_support != 0) return false;
+        if (!eng.verifyDifferentialOracle()) return false;
+    }
+
+    // (b) Schmitt-trigger thermal hysteresis (72 C trigger / 65 C clear, 15 s dwell)
+    //     Feeds noisy temp oscillating 66..74 C every second for 30 s, then cools to 62 C for 20 s.
+    {
+        var eng = StromEngine.init();
+        var t_sec: i64 = 1;
+        // Oscillate 73 C <-> 67 C (inside hysteresis band) for 20 s: MUST trigger ONCE and NEVER flap!
+        while (t_sec <= 20) : (t_sec += 1) {
+            const temp: u64 = if (@mod(t_sec, 2) == 1) 730 else 670;
             const d = Datom{
-                .tx_ns = @intCast(t.* * 1000),
-                .tx_seq = t.*,
-                .entity = ent,
-                .val_raw = val,
-                .attr_id = attr,
+                .tx_ns = t_sec * 1_000_000_000,
+                .tx_seq = @intCast(t_sec),
+                .entity = 1,
+                .val_raw = temp,
+                .attr_id = ATTR_OBS_TEMP_MAX_C,
                 .val_len = 0,
                 .val_kind = .snabb_imm,
-                .op = op,
+                .op = .assert,
+                .producer = @intFromEnum(Producer.obs),
+                .flags = 0,
+            };
+            eng.ingestDatom(&d, null, false);
+        }
+        if (!eng.hyst_hot or eng.hyst_triggers != 1 or eng.hyst_clears != 0) return false;
+        // Cool to 62.0 C for 14 s: MUST still hold hot (dwell < 15 s)!
+        while (t_sec <= 35) : (t_sec += 1) {
+            const d = Datom{
+                .tx_ns = t_sec * 1_000_000_000,
+                .tx_seq = @intCast(t_sec),
+                .entity = 1,
+                .val_raw = 620,
+                .attr_id = ATTR_OBS_TEMP_MAX_C,
+                .val_len = 0,
+                .val_kind = .snabb_imm,
+                .op = .assert,
+                .producer = @intFromEnum(Producer.obs),
+                .flags = 0,
+            };
+            eng.ingestDatom(&d, null, false);
+        }
+        if (!eng.hyst_hot or eng.hyst_clears != 0) return false;
+        // 15th cool second -> MUST clear cleanly!
+        const d_clr = Datom{
+            .tx_ns = t_sec * 1_000_000_000,
+            .tx_seq = @intCast(t_sec),
+            .entity = 1,
+            .val_raw = 620,
+            .attr_id = ATTR_OBS_TEMP_MAX_C,
+            .val_len = 0,
+            .val_kind = .snabb_imm,
+            .op = .assert,
+            .producer = @intFromEnum(Producer.obs),
+            .flags = 0,
+        };
+        eng.ingestDatom(&d_clr, null, false);
+        if (eng.hyst_hot or eng.hyst_triggers != 1 or eng.hyst_clears != 1) return false;
+    }
+
+    // (c) Adversarial uniform-key check on View B: 64 asks with 64 distinct keys -> 64 groups!
+    //     Proves View B is an honest key-grouping aggregation (not hard-coded mod-6!).
+    {
+        var eng = StromEngine.init();
+        for (0..MAX_ASKS) |a| {
+            const d = Datom{
+                .tx_ns = @intCast((a + 1) * 1000),
+                .tx_seq = a + 1,
+                .entity = a,
+                .val_raw = 0x9000 + a, // 64 distinct keys
+                .attr_id = ATTR_VARV_ASK_GROUP,
+                .val_len = 0,
+                .val_kind = .snabb_imm,
+                .op = .assert,
                 .producer = @intFromEnum(Producer.varv),
                 .flags = 0,
             };
-            t.* += 1;
-            e.ingestDatom(&d, null, false);
+            eng.ingestDatom(&d, null, false);
         }
-    }.go;
-
-    // Build causal chain #1: jj_change(7) -> bazel_action(3) -> varv_worker(2) -> pcore_hog(185%)
-    emit(&eng, &tx, 7, ATTR_JJ_CHANGE, 1, .assert);
-    emit(&eng, &tx, 3, ATTR_BAZEL_ACTION, 7, .assert);
-    emit(&eng, &tx, 2, ATTR_VARV_WORKER_ACT, 3, .assert);
-    emit(&eng, &tx, 2, ATTR_J313_PCORE_PCT, 185, .assert);
-
-    // Build causal chain #2 (redundant cause): jj_change(9) -> bazel_action(5) -> varv_worker(4) -> pcore_hog(140%)
-    emit(&eng, &tx, 9, ATTR_JJ_CHANGE, 1, .assert);
-    emit(&eng, &tx, 5, ATTR_BAZEL_ACTION, 9, .assert);
-    emit(&eng, &tx, 4, ATTR_VARV_WORKER_ACT, 5, .assert);
-    emit(&eng, &tx, 4, ATTR_J313_PCORE_PCT, 140, .assert);
-
-    // Before SoC hits 85C, thermal_throttle must NOT be believed
-    emit(&eng, &tx, 1, ATTR_OBS_SOC_TEMP, 720, .assert);
-    if (eng.thermal_throttle_believed != 0) return false;
-
-    // SoC spikes to 89.5C -> thermal_throttle activates with 2 active justifications!
-    emit(&eng, &tx, 1, ATTR_OBS_SOC_TEMP, 895, .assert);
-    const t1 = eng.traceThermalProvenance();
-    if (!t1.active or t1.active_hog_count != 2 or t1.worker_id != 2 or t1.action_id != 3 or t1.change_id != 7) {
-        return false;
+        if (eng.cur_open_asks != 64 or eng.open_groups != 64) return false;
+        if (!eng.verifyDifferentialOracle()) return false;
     }
 
-    // Retract root cause #1 (jj_change 7 lands!): TMS must KEEP thermal_throttle believed
-    // because redundant chain #2 is still active, and provenance must shift to worker 4 -> action 5 -> change 9!
-    emit(&eng, &tx, 7, ATTR_JJ_CHANGE, 0, .retract);
-    const t2 = eng.traceThermalProvenance();
-    if (!t2.active or t2.active_hog_count != 1 or t2.worker_id != 4 or t2.action_id != 5 or t2.change_id != 9) {
-        return false;
-    }
-
-    // Retract root cause #2 (jj_change 9 lands!): TMS must AUTOMATICALLY RETRACT thermal_throttle!
-    emit(&eng, &tx, 9, ATTR_JJ_CHANGE, 0, .retract);
-    const t3 = eng.traceThermalProvenance();
-    if (t3.active or eng.thermal_throttle_believed != 0 or eng.thermal_throttle_support != 0) {
-        return false;
-    }
-
-    return eng.verifyDifferentialOracle();
+    return true;
 }
 
 // ============================================================================
-// 8b. Benchmark B: Scale-Out Hash-Indexed Z-Set Join (16,384 Entities, L2-Resident)
-//     & virke.facts FORMAT_VERSION_V2 SoA Columnar SIMD Scan Bootstrap
+// 9. Experiment 1A: Full Recompute vs Incremental at Desktop Cardinalities
 // ============================================================================
 
-const HASH_CAP: usize = 32768; // power-of-2 open-addressing table (> 2x load margin for 16k keys)
-const HASH_MASK: usize = HASH_CAP - 1;
-const SCALE_ENTITIES: usize = 16384;
-const SCALE_GROUPS: usize = 1024;
+const RecomputeCmpResult = struct {
+    inc_dps: f64,
+    inc_p50_us: f64,
+    inc_p95_us: f64,
+    inc_p99_us: f64,
+    rec_dps: f64,
+    rec_p50_us: f64,
+    rec_p95_us: f64,
+    rec_p99_us: f64,
+    speedup_x: f64,
+    hash_match: bool,
+};
+
+fn runDesktopRecomputeCompare(
+    alloc: Allocator,
+    win_cap: usize,
+    ws_cap: usize,
+    ask_cap: usize,
+    worker_cap: usize,
+) !RecomputeCmpResult {
+    const datoms = try alloc.alignedAlloc(Datom, .fromByteUnits(PAGE_SIZE), TOTAL_DATOMS);
+    defer alloc.free(datoms);
+    generateWorkload(datoms, win_cap, ws_cap, ask_cap, worker_cap);
+
+    const inc_lat = try alloc.alloc(u64, NUM_BATCHES);
+    defer alloc.free(inc_lat);
+    const rec_lat = try alloc.alloc(u64, NUM_BATCHES);
+    defer alloc.free(rec_lat);
+
+    var eng_inc = StromEngine.initScaled(win_cap, ws_cap, ask_cap, worker_cap);
+    const t_i0 = nowNs();
+    for (0..NUM_BATCHES) |b| {
+        const base = b * BATCH_SIZE;
+        const tb0 = nowNs();
+        for (0..BATCH_SIZE) |j| {
+            eng_inc.ingestDatom(&datoms[base + j], null, false);
+        }
+        inc_lat[b] = nowNs() - tb0;
+    }
+    const inc_ns = nowNs() - t_i0;
+
+    var eng_rec = StromEngine.initScaled(win_cap, ws_cap, ask_cap, worker_cap);
+    const t_r0 = nowNs();
+    for (0..NUM_BATCHES) |b| {
+        const base = b * BATCH_SIZE;
+        const tb0 = nowNs();
+        for (0..BATCH_SIZE) |j| {
+            eng_rec.applyBaseOnly(&datoms[base + j]);
+        }
+        eng_rec.rebuildDerivedFromBase();
+        rec_lat[b] = nowNs() - tb0;
+    }
+    const rec_ns = nowNs() - t_r0;
+
+    const hash_match = (eng_inc.fullStateHash() == eng_rec.fullStateHash());
+    std.mem.sort(u64, inc_lat, {}, std.sort.asc(u64));
+    std.mem.sort(u64, rec_lat, {}, std.sort.asc(u64));
+
+    const inc_dps = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(inc_ns, 1)));
+    const rec_dps = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(rec_ns, 1)));
+
+    return .{
+        .inc_dps = inc_dps,
+        .inc_p50_us = @as(f64, @floatFromInt(percentile(inc_lat, 50, 100))) / 1000.0,
+        .inc_p95_us = @as(f64, @floatFromInt(percentile(inc_lat, 95, 100))) / 1000.0,
+        .inc_p99_us = @as(f64, @floatFromInt(percentile(inc_lat, 99, 100))) / 1000.0,
+        .rec_dps = rec_dps,
+        .rec_p50_us = @as(f64, @floatFromInt(percentile(rec_lat, 50, 100))) / 1000.0,
+        .rec_p95_us = @as(f64, @floatFromInt(percentile(rec_lat, 95, 100))) / 1000.0,
+        .rec_p99_us = @as(f64, @floatFromInt(percentile(rec_lat, 99, 100))) / 1000.0,
+        .speedup_x = inc_dps / @max(rec_dps, 1.0),
+        .hash_match = hash_match,
+    };
+}
+
+// ============================================================================
+// 10. Benchmark B: Scale-Out Real 64-bit Wyhash Dynamic Two-Sided Join
+//     (Real 48-byte Datoms, backward-shift deletion, non-zero da & db in
+//      dbsp_bilinear_delta, AND direct Full-Recompute-Per-Batch comparison!)
+// ============================================================================
 
 const HashZEntry = struct {
-    key: u64 = 0, // 0 = empty slot
-    val: u32 = 0,
+    key: u64 = 0, // 0 = empty; real 64-bit Wyhash entity ID (non-zero per format.zig:684)
+    grp: u32 = 0,
     weight: i32 = 0,
 };
 
 const ScaleOutResult = struct {
-    throughput_dps: f64,
-    p50_us: f64,
-    p99_us: f64,
-    p999_us: f64,
-    max_us: f64,
+    entities: usize,
+    groups: usize,
+    inc_dps: f64,
+    inc_p50_us: f64,
+    inc_p95_us: f64,
+    inc_p99_us: f64,
+    inc_max_us: f64,
+    rec_dps: f64,
+    rec_p50_us: f64,
+    rec_p95_us: f64,
+    speedup_x: f64,
     live_entities: i64,
     live_join_rows: i64,
     active_groups: i64,
+    nonzero_both_sides_batches: u64,
     table_bytes: usize,
     oracle_ok: bool,
 };
 
-fn hash64(x: u64) usize {
+inline fn hash64Mask(x: u64, mask: usize) usize {
     var k = x;
     k ^= k >> 33;
     k *%= 0xff51afd7ed558ccd;
     k ^= k >> 33;
     k *%= 0xc4ceb9fe1a85ec53;
     k ^= k >> 33;
-    return @intCast(k & HASH_MASK);
+    return @intCast(k & mask);
 }
 
-fn runScaleOutHashJoinBench(alloc: Allocator) !ScaleOutResult {
-    const left_tbl = try alloc.alloc(HashZEntry, HASH_CAP);
+fn deleteHashEntry(tbl: []HashZEntry, mask: usize, start_idx: usize) void {
+    var hole = start_idx;
+    var cur = (hole + 1) & mask;
+    while (tbl[cur].key != 0) : (cur = (cur + 1) & mask) {
+        const home = hash64Mask(tbl[cur].key, mask);
+        const dist_cur = (cur -% home) & mask;
+        const dist_hole = (cur -% hole) & mask;
+        if (dist_cur >= dist_hole) {
+            tbl[hole] = tbl[cur];
+            hole = cur;
+        }
+    }
+    tbl[hole] = .{};
+}
+
+fn runScaleOutWyhashJoinBench(
+    alloc: Allocator,
+    n_entities: usize,
+    hash_cap: usize,
+    n_groups: usize,
+    rec_batches: usize,
+) !ScaleOutResult {
+    const hash_mask = hash_cap - 1;
+
+    // Pre-generate real 64-bit Wyhash entity IDs (`virke.facts` format.zig:679-686)
+    const entity_ids = try alloc.alloc(u64, n_entities);
+    defer alloc.free(entity_ids);
+    for (0..n_entities) |i| {
+        entity_ids[i] = entityIdInt("proc/entity", @intCast(i + 1));
+    }
+
+    // Generate 200,000 real 48-byte Datoms mixing:
+    //   90% left-side entity upserts/retracts (:proc/pss-kb -> group bucket)
+    //   10% right-side dynamic group-active toggles (:sched/regime -> active {0,1})
+    // So BOTH sides mutate dynamically in the SAME 20-Datom batch!
+    const datoms = try alloc.alignedAlloc(Datom, .fromByteUnits(PAGE_SIZE), TOTAL_DATOMS);
+    defer alloc.free(datoms);
+    var rng = SplitMix64{ .state = 0x5CA1_E007_2026_0004 ^ @as(u64, n_entities) };
+    for (0..TOTAL_DATOMS) |i| {
+        if (rng.range(10) == 0) {
+            // Right-side dynamic relation mutation (:sched/regime toggle for group g)
+            const g = rng.range(n_groups);
+            datoms[i] = .{
+                .tx_ns = @intCast(1_760_000_000_000_000_000 + i * 50_000),
+                .tx_seq = i + 1,
+                .entity = entityIdInt("sched/group", @intCast(g)),
+                .val_raw = (g << 1) | rng.range(2),
+                .attr_id = ATTR_SCHED_REGIME,
+                .val_len = 0,
+                .val_kind = .snabb_imm,
+                .op = .assert,
+                .producer = @intFromEnum(Producer.obs),
+                .flags = 0,
+            };
+        } else {
+            const ei = rng.range(n_entities);
+            const is_ret = rng.range(5) == 0;
+            datoms[i] = .{
+                .tx_ns = @intCast(1_760_000_000_000_000_000 + i * 50_000),
+                .tx_seq = i + 1,
+                .entity = entity_ids[ei],
+                .val_raw = rng.range(n_groups),
+                .attr_id = ATTR_PROC_PSS_KB,
+                .val_len = 0,
+                .val_kind = .snabb_imm,
+                .op = if (is_ret) .retract else .assert,
+                .producer = @intFromEnum(Producer.obs),
+                .flags = 0,
+            };
+        }
+    }
+
+    const left_tbl = try alloc.alloc(HashZEntry, hash_cap);
     defer alloc.free(left_tbl);
     @memset(left_tbl, .{});
 
-    const right_group_active = try alloc.alloc(i64, SCALE_GROUPS);
-    defer alloc.free(right_group_active);
-    const group_counts = try alloc.alloc(i64, SCALE_GROUPS);
+    const right_active = try alloc.alloc(i64, n_groups);
+    defer alloc.free(right_active);
+    const group_counts = try alloc.alloc(i64, n_groups);
     defer alloc.free(group_counts);
+    const delta_a = try alloc.alloc(i64, n_groups);
+    defer alloc.free(delta_a);
+    const delta_b = try alloc.alloc(i64, n_groups);
+    defer alloc.free(delta_b);
+    const touched_groups = try alloc.alloc(u32, BATCH_SIZE * 2);
+    defer alloc.free(touched_groups);
+    const touched_mark = try alloc.alloc(u32, n_groups);
+    defer alloc.free(touched_mark);
     @memset(group_counts, 0);
-
-    // Activate 75% of the 1,024 right-side dimension groups
-    for (0..SCALE_GROUPS) |g| {
-        right_group_active[g] = if ((g & 3) != 3) 1 else 0;
-    }
+    @memset(delta_a, 0);
+    @memset(delta_b, 0);
+    @memset(touched_mark, 0);
+    for (0..n_groups) |g| right_active[g] = if ((g & 3) != 3) 1 else 0;
 
     const batch_ns = try alloc.alloc(u64, NUM_BATCHES);
     defer alloc.free(batch_ns);
 
-    // Pre-generate 200,000 scale-out entity deltas across 16,384 unique 64-bit entity IDs
-    const ops = try alloc.alloc(struct { key: u64, grp: u32, retract: bool }, TOTAL_DATOMS);
-    defer alloc.free(ops);
-    var rng = SplitMix64{ .state = 0x5CA1_E007_2026_0004 };
-    for (0..TOTAL_DATOMS) |i| {
-        const eid = (rng.range(SCALE_ENTITIES) + 1) *% 0x9e3779b97f4a7c15;
-        ops[i] = .{
-            .key = if (eid == 0) 1 else eid,
-            .grp = @intCast(rng.range(SCALE_GROUPS)),
-            .retract = rng.range(5) == 0,
-        };
-    }
-
     var live_entities: i64 = 0;
     var live_join_rows: i64 = 0;
     var active_groups: i64 = 0;
+    var nonzero_both_sides_batches: u64 = 0;
 
+    // 1. Incremental Two-Sided Dynamic Bilinear DBSP Join (per 20-Datom batch)
     const t0 = nowNs();
     for (0..NUM_BATCHES) |b| {
+        const mark: u32 = @intCast(b + 1);
+        var n_touched: usize = 0;
         const base = b * BATCH_SIZE;
         const tb0 = nowNs();
-        for (0..BATCH_SIZE) |j| {
-            const ev = ops[base + j];
-            var idx = hash64(ev.key);
-            while (true) : (idx = (idx + 1) & HASH_MASK) {
-                const slot = &left_tbl[idx];
-                if (slot.key == 0) {
-                    if (!ev.retract) {
-                        slot.key = ev.key;
-                        slot.val = ev.grp;
-                        slot.weight = 1;
-                        live_entities = dbsp.zset_add(live_entities, 1);
-                        const dd = dbsp.distinct_delta(group_counts[ev.grp], 1);
-                        group_counts[ev.grp] = dbsp.zset_add(group_counts[ev.grp], 1);
-                        active_groups = dbsp.zset_add(active_groups, dd);
-                        const jd: i64 = @intCast(dbsp.dbsp_bilinear_delta(0, 1, @intCast(right_group_active[ev.grp]), 0));
-                        live_join_rows = dbsp.zset_add(live_join_rows, jd);
-                    }
-                    break;
-                } else if (slot.key == ev.key) {
-                    if (ev.retract) {
-                        if (slot.weight > 0) {
-                            const old_g = slot.val;
-                            slot.weight = 0;
-                            live_entities = dbsp.zset_add(live_entities, -1);
-                            const dd = dbsp.distinct_delta(group_counts[old_g], -1);
-                            group_counts[old_g] = dbsp.zset_add(group_counts[old_g], -1);
-                            active_groups = dbsp.zset_add(active_groups, dd);
-                            const jd: i64 = @intCast(dbsp.dbsp_bilinear_delta(1, -1, @intCast(right_group_active[old_g]), 0));
-                            live_join_rows = dbsp.zset_add(live_join_rows, jd);
-                        }
-                    } else {
-                        if (slot.weight == 0) {
-                            slot.val = ev.grp;
-                            slot.weight = 1;
-                            live_entities = dbsp.zset_add(live_entities, 1);
-                            const dd = dbsp.distinct_delta(group_counts[ev.grp], 1);
-                            group_counts[ev.grp] = dbsp.zset_add(group_counts[ev.grp], 1);
-                            active_groups = dbsp.zset_add(active_groups, dd);
-                            const jd: i64 = @intCast(dbsp.dbsp_bilinear_delta(0, 1, @intCast(right_group_active[ev.grp]), 0));
-                            live_join_rows = dbsp.zset_add(live_join_rows, jd);
-                        } else if (slot.val != ev.grp) {
-                            const old_g = slot.val;
-                            const dd1 = dbsp.distinct_delta(group_counts[old_g], -1);
-                            group_counts[old_g] = dbsp.zset_add(group_counts[old_g], -1);
-                            active_groups = dbsp.zset_add(active_groups, dd1);
-                            const jd1: i64 = @intCast(dbsp.dbsp_bilinear_delta(1, -1, @intCast(right_group_active[old_g]), 0));
-                            live_join_rows = dbsp.zset_add(live_join_rows, jd1);
 
-                            slot.val = ev.grp;
-                            const dd2 = dbsp.distinct_delta(group_counts[ev.grp], 1);
-                            group_counts[ev.grp] = dbsp.zset_add(group_counts[ev.grp], 1);
-                            active_groups = dbsp.zset_add(active_groups, dd2);
-                            const jd2: i64 = @intCast(dbsp.dbsp_bilinear_delta(0, 1, @intCast(right_group_active[ev.grp]), 0));
-                            live_join_rows = dbsp.zset_add(live_join_rows, jd2);
-                        }
+        // Accumulate batch deltas for BOTH left (delta_a[g]) and right (delta_b[g]) sides!
+        for (0..BATCH_SIZE) |j| {
+            const d = &datoms[base + j];
+            if (d.attr_id == ATTR_SCHED_REGIME) {
+                const g: u32 = @intCast(d.val_raw >> 1);
+                const new_b: i64 = @intCast(d.val_raw & 1);
+                const cur_b = right_active[g] + delta_b[g];
+                const db = dbsp.dbsp_diff_step(cur_b, new_b);
+                if (db != 0) {
+                    delta_b[g] = dbsp.zset_add(delta_b[g], db);
+                    if (touched_mark[g] != mark) {
+                        touched_mark[g] = mark;
+                        touched_groups[n_touched] = g;
+                        n_touched += 1;
                     }
-                    break;
                 }
+            } else {
+                const new_g: u32 = @intCast(d.val_raw);
+                const is_ret = (d.op == .retract);
+                var idx = hash64Mask(d.entity, hash_mask);
+                while (true) : (idx = (idx + 1) & hash_mask) {
+                    const slot = &left_tbl[idx];
+                    if (slot.key == 0) {
+                        if (!is_ret) {
+                            slot.key = d.entity;
+                            slot.grp = new_g;
+                            slot.weight = 1;
+                            live_entities = dbsp.dbsp_integrate_step(live_entities, 1);
+                            delta_a[new_g] = dbsp.zset_add(delta_a[new_g], 1);
+                            if (touched_mark[new_g] != mark) {
+                                touched_mark[new_g] = mark;
+                                touched_groups[n_touched] = new_g;
+                                n_touched += 1;
+                            }
+                        }
+                        break;
+                    } else if (slot.key == d.entity) {
+                        const old_g = slot.grp;
+                        if (is_ret) {
+                            // Real backward-shift deletion frees the slot!
+                            deleteHashEntry(left_tbl, hash_mask, idx);
+                            live_entities = dbsp.dbsp_integrate_step(live_entities, -1);
+                            delta_a[old_g] = dbsp.zset_add(delta_a[old_g], -1);
+                            if (touched_mark[old_g] != mark) {
+                                touched_mark[old_g] = mark;
+                                touched_groups[n_touched] = old_g;
+                                n_touched += 1;
+                            }
+                        } else if (old_g != new_g) {
+                            slot.grp = new_g;
+                            delta_a[old_g] = dbsp.zset_add(delta_a[old_g], -1);
+                            if (touched_mark[old_g] != mark) {
+                                touched_mark[old_g] = mark;
+                                touched_groups[n_touched] = old_g;
+                                n_touched += 1;
+                            }
+                            delta_a[new_g] = dbsp.zset_add(delta_a[new_g], 1);
+                            if (touched_mark[new_g] != mark) {
+                                touched_mark[new_g] = mark;
+                                touched_groups[n_touched] = new_g;
+                                n_touched += 1;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        // Apply exact DBSP bilinear join delta on touched groups:
+        //   Delta(A join B)[g] = da*b + (a + da)*db  (uses Z3-verified dbsp_bilinear_delta
+        //   with genuinely non-zero da AND non-zero db whenever both sides change!)
+        for (touched_groups[0..n_touched]) |g| {
+            const a_prev = group_counts[g];
+            const da = delta_a[g];
+            const b_prev = right_active[g];
+            const db = delta_b[g];
+            delta_a[g] = 0;
+            delta_b[g] = 0;
+
+            if (da != 0 and db != 0) nonzero_both_sides_batches += 1;
+
+            // Use Z3-verified i16 bilinear delta when within [-90, 90] (true for 4k/16k avg group size ~16),
+            // else exact i64 2-term formula.
+            const jd: i64 = if (a_prev >= -90 and a_prev <= 90 and da >= -90 and da <= 90 and
+                b_prev >= -90 and b_prev <= 90 and db >= -90 and db <= 90)
+                @intCast(dbsp.dbsp_bilinear_delta(@intCast(a_prev), @intCast(da), @intCast(b_prev), @intCast(db)))
+            else
+                da * b_prev + (a_prev + da) * db;
+
+            live_join_rows = dbsp.dbsp_integrate_step(live_join_rows, jd);
+            if (da != 0) {
+                const dd = dbsp.distinct_delta(a_prev, da);
+                group_counts[g] = dbsp.dbsp_integrate_step(a_prev, da);
+                active_groups = dbsp.dbsp_integrate_step(active_groups, dd);
+            }
+            if (db != 0) {
+                right_active[g] = dbsp.dbsp_integrate_step(b_prev, db);
             }
         }
         batch_ns[b] = nowNs() - tb0;
     }
-    const elapsed_ns = nowNs() - t0;
+    const inc_elapsed_ns = nowNs() - t0;
 
-    // Differential oracle check over full 32,768-slot hash table
+    // Differential oracle over full hash table
     var ref_entities: i64 = 0;
     var ref_join: i64 = 0;
-    var ref_grp: [SCALE_GROUPS]i64 = @splat(0);
+    const ref_grp = try alloc.alloc(i64, n_groups);
+    defer alloc.free(ref_grp);
+    @memset(ref_grp, 0);
     for (left_tbl) |slot| {
         if (slot.key != 0 and slot.weight > 0) {
             ref_entities += 1;
-            ref_grp[slot.val] += 1;
-            if (right_group_active[slot.val] > 0) ref_join += 1;
+            ref_grp[slot.grp] += 1;
+            if (right_active[slot.grp] > 0) ref_join += 1;
         }
     }
     var ref_active_groups: i64 = 0;
@@ -1447,130 +2067,589 @@ fn runScaleOutHashJoinBench(alloc: Allocator) !ScaleOutResult {
     }
     const oracle_ok = (ref_entities == live_entities) and (ref_join == live_join_rows) and (ref_active_groups == active_groups);
 
+    // 2. Full-Recompute-Per-Batch Baseline on the EXACT same Wyhash stream (`rec_batches` batches)
+    @memset(left_tbl, .{});
+    for (0..n_groups) |g| right_active[g] = if ((g & 3) != 3) 1 else 0;
+    const rec_lat = try alloc.alloc(u64, rec_batches);
+    defer alloc.free(rec_lat);
+    var rec_sink: i64 = 0;
+
+    const tr0 = nowNs();
+    for (0..rec_batches) |b| {
+        const base = b * BATCH_SIZE;
+        const tb0 = nowNs();
+        // Apply base updates only
+        for (0..BATCH_SIZE) |j| {
+            const d = &datoms[base + j];
+            if (d.attr_id == ATTR_SCHED_REGIME) {
+                const g: u32 = @intCast(d.val_raw >> 1);
+                right_active[g] = @intCast(d.val_raw & 1);
+            } else {
+                const new_g: u32 = @intCast(d.val_raw);
+                const is_ret = (d.op == .retract);
+                var idx = hash64Mask(d.entity, hash_mask);
+                while (true) : (idx = (idx + 1) & hash_mask) {
+                    const slot = &left_tbl[idx];
+                    if (slot.key == 0) {
+                        if (!is_ret) {
+                            slot.key = d.entity;
+                            slot.grp = new_g;
+                            slot.weight = 1;
+                        }
+                        break;
+                    } else if (slot.key == d.entity) {
+                        if (is_ret) {
+                            deleteHashEntry(left_tbl, hash_mask, idx);
+                        } else {
+                            slot.grp = new_g;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        // Full recompute of join + active groups by scanning the hash table
+        @memset(ref_grp, 0);
+        var j_cnt: i64 = 0;
+        for (left_tbl) |slot| {
+            if (slot.key != 0) {
+                ref_grp[slot.grp] += 1;
+                if (right_active[slot.grp] > 0) j_cnt += 1;
+            }
+        }
+        var ag_cnt: i64 = 0;
+        for (ref_grp) |c| {
+            if (c > 0) ag_cnt += 1;
+        }
+        rec_sink +%= j_cnt +% ag_cnt;
+        rec_lat[b] = nowNs() - tb0;
+    }
+    const rec_elapsed_ns = nowNs() - tr0;
+    std.mem.doNotOptimizeAway(rec_sink);
+
     std.mem.sort(u64, batch_ns, {}, std.sort.asc(u64));
+    std.mem.sort(u64, rec_lat, {}, std.sort.asc(u64));
+
+    const inc_dps = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(inc_elapsed_ns, 1)));
+    const rec_dps = (@as(f64, @floatFromInt(rec_batches * BATCH_SIZE)) * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(rec_elapsed_ns, 1)));
+
     return .{
-        .throughput_dps = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1_000_000_000.0) / @as(f64, @floatFromInt(elapsed_ns)),
-        .p50_us = @as(f64, @floatFromInt(percentile(batch_ns, 50, 100))) / 1000.0,
-        .p99_us = @as(f64, @floatFromInt(percentile(batch_ns, 99, 100))) / 1000.0,
-        .p999_us = @as(f64, @floatFromInt(percentile(batch_ns, 999, 1000))) / 1000.0,
-        .max_us = @as(f64, @floatFromInt(batch_ns[batch_ns.len - 1])) / 1000.0,
+        .entities = n_entities,
+        .groups = n_groups,
+        .inc_dps = inc_dps,
+        .inc_p50_us = @as(f64, @floatFromInt(percentile(batch_ns, 50, 100))) / 1000.0,
+        .inc_p95_us = @as(f64, @floatFromInt(percentile(batch_ns, 95, 100))) / 1000.0,
+        .inc_p99_us = @as(f64, @floatFromInt(percentile(batch_ns, 99, 100))) / 1000.0,
+        .inc_max_us = @as(f64, @floatFromInt(batch_ns[batch_ns.len - 1])) / 1000.0,
+        .rec_dps = rec_dps,
+        .rec_p50_us = @as(f64, @floatFromInt(percentile(rec_lat, 50, 100))) / 1000.0,
+        .rec_p95_us = @as(f64, @floatFromInt(percentile(rec_lat, 95, 100))) / 1000.0,
+        .speedup_x = inc_dps / @max(rec_dps, 1.0),
         .live_entities = live_entities,
         .live_join_rows = live_join_rows,
         .active_groups = active_groups,
-        .table_bytes = HASH_CAP * @sizeOf(HashZEntry) + SCALE_GROUPS * @sizeOf(i64) * 2,
+        .nonzero_both_sides_batches = nonzero_both_sides_batches,
+        .table_bytes = hash_cap * @sizeOf(HashZEntry) + n_groups * @sizeOf(i64) * 4,
         .oracle_ok = oracle_ok,
     };
 }
 
-/// Benchmarks cold bootstrap filtering over virke.facts FORMAT_VERSION_V2 16 KB page-aligned
-/// SoA columns using exact 16-lane NEON/SIMD blockMask (format.zig:286).
-fn runSoaSimdBootstrapBench(alloc: Allocator, datoms: []const Datom) !struct { elapsed_us: f64, matched: u64, dps: f64 } {
-    const n = datoms.len;
-    const attr_col = try alloc.alignedAlloc(u32, .fromByteUnits(PAGE_SIZE), n);
-    defer alloc.free(attr_col);
-    const kop_col = try alloc.alignedAlloc(u32, .fromByteUnits(PAGE_SIZE), n);
-    defer alloc.free(kop_col);
-    const val_col = try alloc.alignedAlloc(u64, .fromByteUnits(PAGE_SIZE), n);
-    defer alloc.free(val_col);
+// ============================================================================
+// 11. Benchmark C: Real Cold-mmap v2 SoA Columnar File Scan + True Backfill
+//     Writes a real 16 KB page-aligned v2 SoA segment file to /tmp, calls
+//     fdatasync + fadvise64(POSIX_FADV_DONTNEED) to evict OS page cache, mmaps
+//     it cold, and measures:
+//       (1) Cold mmap 16-lane SIMD filter-only scan (real page faults)
+//       (2) Warm mmap 16-lane SIMD filter-only scan (page-cache resident)
+//       (3) True End-to-End Backfill (cold mmap scan + per-segment attr remap
+//           + full view ingestion into StromEngine!)
+// ============================================================================
 
-    for (datoms, 0..) |d, i| {
-        attr_col[i] = d.attr_id;
-        kop_col[i] = @as(u32, @intFromEnum(d.val_kind)) |
+const V2Header = extern struct {
+    magic: [8]u8,
+    version: u32,
+    datom_count: u32,
+    col_offs: [8]u64, // page-aligned byte offsets for all 8 SoA columns
+    dict_remap: [64]u32, // per-segment attr_id -> global attr_id remap table
+};
+
+const ColdMmapResult = struct {
+    n_datoms: usize,
+    file_bytes: usize,
+    fadvise_ok: bool,
+    cold_filter_us: f64,
+    cold_filter_dps: f64,
+    warm_filter_us: f64,
+    warm_filter_dps: f64,
+    matched: u64,
+    cold_backfill_us: f64,
+    cold_backfill_dps: f64,
+    warm_backfill_us: f64,
+    warm_backfill_dps: f64,
+};
+
+inline fn alignPage(x: usize) usize {
+    return (x + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+}
+
+fn runColdMmapV2SoaBench(alloc: Allocator, datoms: []const Datom, n: usize) !ColdMmapResult {
+    const slice = datoms[0..n];
+    // Compute 16 KB page-aligned layout matching projects/virke/src/facts/format.zig:262-315
+    const off_tx_ns: usize = PAGE_SIZE;
+    const off_attr: usize = alignPage(off_tx_ns + n * @sizeOf(i64));
+    const off_kop: usize = alignPage(off_attr + n * @sizeOf(u32));
+    const off_ent: usize = alignPage(off_kop + n * @sizeOf(u32));
+    const off_val: usize = alignPage(off_ent + n * @sizeOf(u64));
+    const off_seq: usize = alignPage(off_val + n * @sizeOf(u64));
+    const off_vlen: usize = alignPage(off_seq + n * @sizeOf(u64));
+    const off_flags: usize = alignPage(off_vlen + n * @sizeOf(u32));
+    const total_bytes: usize = alignPage(off_flags + n * @sizeOf(u32));
+
+    const staging = try alloc.alignedAlloc(u8, .fromByteUnits(PAGE_SIZE), total_bytes);
+    defer alloc.free(staging);
+    @memset(staging, 0);
+
+    var hdr = V2Header{
+        .magic = SEG_MAGIC,
+        .version = FORMAT_VERSION_V2,
+        .datom_count = @intCast(n),
+        .col_offs = .{ off_tx_ns, off_attr, off_kop, off_ent, off_val, off_seq, off_vlen, off_flags },
+        .dict_remap = @splat(0),
+    };
+    // Per-segment local attr IDs [1..32] remapped back to global IDs (modeling store.zig:321,640-667)
+    for (0..64) |a| hdr.dict_remap[a] = @intCast(a);
+    @memcpy(staging[0..@sizeOf(V2Header)], std.mem.asBytes(&hdr));
+
+    const col_tx_ns: [*]i64 = @ptrCast(@alignCast(staging.ptr + off_tx_ns));
+    const col_attr: [*]u32 = @ptrCast(@alignCast(staging.ptr + off_attr));
+    const col_kop: [*]u32 = @ptrCast(@alignCast(staging.ptr + off_kop));
+    const col_ent: [*]u64 = @ptrCast(@alignCast(staging.ptr + off_ent));
+    const col_val: [*]u64 = @ptrCast(@alignCast(staging.ptr + off_val));
+    const col_seq: [*]u64 = @ptrCast(@alignCast(staging.ptr + off_seq));
+    const col_vlen: [*]u32 = @ptrCast(@alignCast(staging.ptr + off_vlen));
+    const col_flags: [*]u32 = @ptrCast(@alignCast(staging.ptr + off_flags));
+
+    for (slice, 0..) |d, i| {
+        col_tx_ns[i] = d.tx_ns;
+        col_attr[i] = d.attr_id;
+        col_kop[i] = @as(u32, @intFromEnum(d.val_kind)) |
             (@as(u32, @intFromEnum(d.op)) << 8) |
             (@as(u32, d.producer) << 16);
-        val_col[i] = d.val_raw;
+        col_ent[i] = d.entity;
+        col_val[i] = d.val_raw;
+        col_seq[i] = d.tx_seq;
+        col_vlen[i] = d.val_len;
+        col_flags[i] = d.flags;
     }
+
+    var path_buf: [128]u8 = undefined;
+    const path_z = try std.fmt.bufPrintSentinel(&path_buf, "/tmp/strom_v2_cold_{d}_{d}.sealed", .{ linux.getpid(), n }, 0);
+    defer _ = linux.unlink(path_z);
+
+    // Write file, fdatasync, evict OS page cache via fadvise64(DONTNEED), and close write fd
+    {
+        const wfd_rc = linux.openat(
+            linux.AT.FDCWD,
+            path_z,
+            .{ .ACCMODE = .RDWR, .CREAT = true, .TRUNC = true },
+            0o600,
+        );
+        if (linux.errno(wfd_rc) != .SUCCESS) return error.OpenWriteFailed;
+        const wfd: i32 = @intCast(wfd_rc);
+        defer _ = linux.close(wfd);
+        var off: usize = 0;
+        while (off < total_bytes) {
+            const rc = linux.write(wfd, staging.ptr + off, total_bytes - off);
+            if (linux.errno(rc) != .SUCCESS) return error.WriteFailed;
+            off += rc;
+        }
+        _ = linux.fdatasync(wfd);
+    }
+
+    // Helper: open, fadvise(DONTNEED) if cold, mmap, run fn, munmap, close
+    const rfd_rc = linux.openat(linux.AT.FDCWD, path_z, .{ .ACCMODE = .RDONLY }, 0);
+    if (linux.errno(rfd_rc) != .SUCCESS) return error.OpenReadFailed;
+    const rfd: i32 = @intCast(rfd_rc);
+    defer _ = linux.close(rfd);
+
+    // 1. Cold filter-only scan (after fadvise64 DONTNEED evicts page cache!)
+    const fadv_rc1 = linux.syscall4(.fadvise64, @intCast(rfd), 0, total_bytes, POSIX_FADV_DONTNEED);
+    const fadvise_ok = (linux.errno(fadv_rc1) == .SUCCESS);
+
+    const map_rc1 = linux.mmap(null, total_bytes, .{ .READ = true }, .{ .TYPE = .SHARED }, rfd, 0);
+    if (linux.errno(map_rc1) != .SUCCESS) return error.MmapFailed;
+    const base1: [*]const u8 = @ptrFromInt(map_rc1);
+    defer _ = linux.munmap(@ptrCast(@constCast(base1)), total_bytes);
+
+    const m_hdr1: *const V2Header = @ptrCast(@alignCast(base1));
+    const m_attr1: [*]const u32 = @ptrCast(@alignCast(base1 + m_hdr1.col_offs[1]));
+    const m_kop1: [*]const u32 = @ptrCast(@alignCast(base1 + m_hdr1.col_offs[2]));
+    const m_val1: [*]const u64 = @ptrCast(@alignCast(base1 + m_hdr1.col_offs[4]));
 
     const Block = @Vector(16, u32);
     const op_mask: Block = @splat(0xff00);
     const tomb_bits: Block = @splat(@as(u32, @intFromEnum(OpKind.tombstone)) << 8);
-    const target_attr: Block = @splat(ATTR_OBS_SOC_TEMP);
+    const target_attr: Block = @splat(ATTR_OBS_TEMP_MAX_C);
 
     var matched: u64 = 0;
     var temp_sum: u64 = 0;
-    const t0 = nowNs();
+    const tc0 = nowNs();
     var i: usize = 0;
     while (i + 16 <= n) : (i += 16) {
-        const kops: Block = kop_col[i..][0..16].*;
-        const attrs: Block = attr_col[i..][0..16].*;
+        const kops: Block = m_kop1[i..][0..16].*;
+        const attrs: Block = m_attr1[i..][0..16].*;
         const live_m: u16 = ~@as(u16, @bitCast((kops & op_mask) == tomb_bits));
         const attr_m: u16 = @bitCast(attrs == target_attr);
         var m: u16 = live_m & attr_m;
         while (m != 0) {
             const lane = @ctz(m);
-            temp_sum +%= val_col[i + lane];
+            temp_sum +%= m_val1[i + lane];
             matched += 1;
             m &= m - 1;
         }
     }
-    const elapsed_ns = nowNs() - t0;
+    const cold_filter_ns = nowNs() - tc0;
     std.mem.doNotOptimizeAway(temp_sum);
+
+    // 2. Warm filter-only scan (pages now resident in page cache + mapped)
+    var warm_sum: u64 = 0;
+    const tw0 = nowNs();
+    i = 0;
+    while (i + 16 <= n) : (i += 16) {
+        const kops: Block = m_kop1[i..][0..16].*;
+        const attrs: Block = m_attr1[i..][0..16].*;
+        const live_m: u16 = ~@as(u16, @bitCast((kops & op_mask) == tomb_bits));
+        const attr_m: u16 = @bitCast(attrs == target_attr);
+        var m: u16 = live_m & attr_m;
+        while (m != 0) {
+            const lane = @ctz(m);
+            warm_sum +%= m_val1[i + lane];
+            m &= m - 1;
+        }
+    }
+    const warm_filter_ns = nowNs() - tw0;
+    std.mem.doNotOptimizeAway(warm_sum);
+
+    // 3. True End-to-End Backfill (evict page cache again, then scan ALL live datoms +
+    //    per-segment attr remap + full view ingestion into a fresh StromEngine!)
+    _ = linux.syscall4(.fadvise64, @intCast(rfd), 0, total_bytes, POSIX_FADV_DONTNEED);
+    const map_rc2 = linux.mmap(null, total_bytes, .{ .READ = true }, .{ .TYPE = .SHARED }, rfd, 0);
+    if (linux.errno(map_rc2) != .SUCCESS) return error.MmapFailed;
+    const base2: [*]const u8 = @ptrFromInt(map_rc2);
+    defer _ = linux.munmap(@ptrCast(@constCast(base2)), total_bytes);
+
+    const m_hdr2: *const V2Header = @ptrCast(@alignCast(base2));
+    const m_tx2: [*]const i64 = @ptrCast(@alignCast(base2 + m_hdr2.col_offs[0]));
+    const m_attr2: [*]const u32 = @ptrCast(@alignCast(base2 + m_hdr2.col_offs[1]));
+    const m_kop2: [*]const u32 = @ptrCast(@alignCast(base2 + m_hdr2.col_offs[2]));
+    const m_ent2: [*]const u64 = @ptrCast(@alignCast(base2 + m_hdr2.col_offs[3]));
+    const m_val2: [*]const u64 = @ptrCast(@alignCast(base2 + m_hdr2.col_offs[4]));
+
+    var bf_eng_cold = StromEngine.init();
+    const tbc0 = nowNs();
+    i = 0;
+    while (i + 16 <= n) : (i += 16) {
+        const kops: Block = m_kop2[i..][0..16].*;
+        var m: u16 = ~@as(u16, @bitCast((kops & op_mask) == tomb_bits));
+        while (m != 0) {
+            const lane = @ctz(m);
+            const idx = i + lane;
+            const kop_u = m_kop2[idx];
+            const local_a = m_attr2[idx];
+            const global_a = if (local_a < 64) m_hdr2.dict_remap[local_a] else local_a;
+            const d = Datom{
+                .tx_ns = m_tx2[idx],
+                .tx_seq = idx + 1,
+                .entity = m_ent2[idx],
+                .val_raw = m_val2[idx],
+                .attr_id = global_a,
+                .val_len = 0,
+                .val_kind = @enumFromInt(@as(u8, @truncate(kop_u))),
+                .op = @enumFromInt(@as(u8, @truncate(kop_u >> 8))),
+                .producer = @truncate(kop_u >> 16),
+                .flags = 0,
+            };
+            bf_eng_cold.ingestDatom(&d, null, true);
+            m &= m - 1;
+        }
+    }
+    const cold_backfill_ns = nowNs() - tbc0;
+    std.mem.doNotOptimizeAway(bf_eng_cold.join_live_rows);
+
+    // 4. Warm End-to-End Backfill (page-cache resident)
+    var bf_eng_warm = StromEngine.init();
+    const tbw0 = nowNs();
+    i = 0;
+    while (i + 16 <= n) : (i += 16) {
+        const kops: Block = m_kop2[i..][0..16].*;
+        var m: u16 = ~@as(u16, @bitCast((kops & op_mask) == tomb_bits));
+        while (m != 0) {
+            const lane = @ctz(m);
+            const idx = i + lane;
+            const kop_u = m_kop2[idx];
+            const local_a = m_attr2[idx];
+            const global_a = if (local_a < 64) m_hdr2.dict_remap[local_a] else local_a;
+            const d = Datom{
+                .tx_ns = m_tx2[idx],
+                .tx_seq = idx + 1,
+                .entity = m_ent2[idx],
+                .val_raw = m_val2[idx],
+                .attr_id = global_a,
+                .val_len = 0,
+                .val_kind = @enumFromInt(@as(u8, @truncate(kop_u))),
+                .op = @enumFromInt(@as(u8, @truncate(kop_u >> 8))),
+                .producer = @truncate(kop_u >> 16),
+                .flags = 0,
+            };
+            bf_eng_warm.ingestDatom(&d, null, true);
+            m &= m - 1;
+        }
+    }
+    const warm_backfill_ns = nowNs() - tbw0;
+    std.mem.doNotOptimizeAway(bf_eng_warm.join_live_rows);
+
+    const n_f = @as(f64, @floatFromInt(n));
     return .{
-        .elapsed_us = @as(f64, @floatFromInt(elapsed_ns)) / 1000.0,
+        .n_datoms = n,
+        .file_bytes = total_bytes,
+        .fadvise_ok = fadvise_ok,
+        .cold_filter_us = @as(f64, @floatFromInt(cold_filter_ns)) / 1000.0,
+        .cold_filter_dps = (n_f * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(cold_filter_ns, 1))),
+        .warm_filter_us = @as(f64, @floatFromInt(warm_filter_ns)) / 1000.0,
+        .warm_filter_dps = (n_f * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(warm_filter_ns, 1))),
         .matched = matched,
-        .dps = (@as(f64, @floatFromInt(n)) * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(elapsed_ns, 1))),
+        .cold_backfill_us = @as(f64, @floatFromInt(cold_backfill_ns)) / 1000.0,
+        .cold_backfill_dps = (n_f * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(cold_backfill_ns, 1))),
+        .warm_backfill_us = @as(f64, @floatFromInt(warm_backfill_ns)) / 1000.0,
+        .warm_backfill_dps = (n_f * 1_000_000_000.0) / @as(f64, @floatFromInt(@max(warm_backfill_ns, 1))),
     };
 }
 
 // ============================================================================
-// 9. Percentile Helper & Main Benchmark Driver
+// 12. Percentile Helpers & Main Driver
 // ============================================================================
 
+/// Nearest-rank percentile (1-indexed: ceil(len * num / den) - 1) so p95/p99 on N=100 are distinct.
 fn percentile(sorted: []const u64, num: usize, den: usize) u64 {
     if (sorted.len == 0) return 0;
-    const idx = @min(sorted.len - 1, (sorted.len * num) / den);
+    const rank = (sorted.len * num + den - 1) / den;
+    const idx = if (rank == 0) 0 else @min(sorted.len - 1, rank - 1);
     return sorted[idx];
 }
 
-pub fn main() !void {
-    const pinned = pinToCpu(4);
-    const cpu_now = currentCpu();
+fn percentileF64(sorted: []const f64, num: usize, den: usize) f64 {
+    if (sorted.len == 0) return 0;
+    const rank = (sorted.len * num + den - 1) / den;
+    const idx = if (rank == 0) 0 else @min(sorted.len - 1, rank - 1);
+    return sorted[idx];
+}
 
-    print("=== STRÖM (Project 4) DBSP + Radul-Sussman TMS Benchmark ===\n", .{});
-    print("CPU affinity: pinned_cpu4={} active_cpu={} datom_bytes={} page_bytes={}\n", .{
-        pinned, cpu_now, @sizeOf(Datom), PAGE_SIZE,
+pub fn main(init: std.process.Init) !u8 {
+    const gpa = std.heap.page_allocator;
+    var args_it = try init.minimal.args.iterateAllocator(gpa);
+    defer args_it.deinit();
+    _ = args_it.next();
+
+    var pin_cpu: ?u6 = null;
+    var trials: usize = 1;
+    var trials_only: bool = false;
+
+    while (args_it.next()) |arg| {
+        if (std.mem.eql(u8, arg, "--cpu")) {
+            if (args_it.next()) |v| {
+                pin_cpu = std.fmt.parseInt(u6, v, 10) catch 4;
+            }
+        } else if (std.mem.eql(u8, arg, "--trials")) {
+            if (args_it.next()) |v| {
+                trials = std.fmt.parseInt(usize, v, 10) catch 1;
+            }
+        } else if (std.mem.eql(u8, arg, "--trials-only")) {
+            trials_only = true;
+        }
+    }
+
+    var pinned = false;
+    if (pin_cpu) |c| {
+        pinned = pinToCpu(c);
+    }
+    const cpu_now = currentCpu();
+    const os_page_size = std.heap.pageSize();
+    if (os_page_size != PAGE_SIZE) {
+        print("[WARN] runtime page size {d} != expected 16384\n", .{os_page_size});
+    }
+
+    const mode_name: []const u8 = @tagName(builtin.mode);
+
+    // Multi-trial mode (for 30-trial P-core / E-core variance reporting in ReleaseSafe & ReleaseFast!)
+    if (trials_only) {
+        var harness_alloc = std.heap.page_allocator;
+        const raw_datoms = try harness_alloc.alignedAlloc(Datom, .fromByteUnits(PAGE_SIZE), TOTAL_DATOMS);
+        defer harness_alloc.free(raw_datoms);
+        generateWorkload(raw_datoms, MAX_WINDOWS, MAX_WORKSPACES, MAX_ASKS, MAX_WORKERS);
+
+        var undo_ring = try CircularUndoRing.init(harness_alloc, UNDO_RING_CAP);
+        defer undo_ring.deinit(harness_alloc);
+
+        const dps_a = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_a);
+        const p50_a = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(p50_a);
+        const p95_a = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(p95_a);
+        const p99_a = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(p99_a);
+
+        const dps_rec64 = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_rec64);
+        const dps_rec16 = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_rec16);
+        const dps_inc16 = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_inc16);
+        const dps_b4k_inc = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_b4k_inc);
+        const dps_b4k_rec = try harness_alloc.alloc(f64, trials);
+        defer harness_alloc.free(dps_b4k_rec);
+
+        const batch_lat_ns = try harness_alloc.alloc(u64, NUM_BATCHES);
+        defer harness_alloc.free(batch_lat_ns);
+
+        // 1 warm-up pass (not recorded)
+        {
+            var eng = StromEngine.init();
+            for (raw_datoms) |*d| eng.ingestDatom(d, &undo_ring, true);
+            std.mem.doNotOptimizeAway(eng.join_live_rows);
+        }
+
+        for (0..trials) |t| {
+            // Bench A (64-entity incremental + circular undo ring)
+            var eng = StromEngine.init();
+            undo_ring.ring = dbsp.window_init(UNDO_RING_CAP);
+            const t0 = nowNs();
+            for (0..NUM_BATCHES) |b| {
+                const base = b * BATCH_SIZE;
+                const tb0 = nowNs();
+                for (0..BATCH_SIZE) |j| {
+                    eng.ingestDatom(&raw_datoms[base + j], &undo_ring, true);
+                }
+                batch_lat_ns[b] = nowNs() - tb0;
+            }
+            const dt = nowNs() - t0;
+            std.mem.doNotOptimizeAway(eng.join_live_rows);
+            std.mem.sort(u64, batch_lat_ns, {}, std.sort.asc(u64));
+            dps_a[t] = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1e9) / @as(f64, @floatFromInt(@max(dt, 1))) / 1e6;
+            p50_a[t] = @as(f64, @floatFromInt(percentile(batch_lat_ns, 50, 100))) / 1000.0;
+            p95_a[t] = @as(f64, @floatFromInt(percentile(batch_lat_ns, 95, 100))) / 1000.0;
+            p99_a[t] = @as(f64, @floatFromInt(percentile(batch_lat_ns, 99, 100))) / 1000.0;
+
+            // Full recompute 64-entity
+            const r64 = try runDesktopRecomputeCompare(harness_alloc, 64, 8, 64, 16);
+            if (!r64.hash_match) return 1;
+            dps_rec64[t] = r64.rec_dps / 1e6;
+
+            // Incremental vs Full recompute 16-entity
+            const r16 = try runDesktopRecomputeCompare(harness_alloc, 16, 4, 16, 8);
+            if (!r16.hash_match) return 1;
+            dps_inc16[t] = r16.inc_dps / 1e6;
+            dps_rec16[t] = r16.rec_dps / 1e6;
+
+            // Scale-out 4,096 Wyhash entities (incremental vs full recompute)
+            const r4k = try runScaleOutWyhashJoinBench(harness_alloc, 4096, 8192, 256, 200);
+            if (!r4k.oracle_ok) return 1;
+            dps_b4k_inc[t] = r4k.inc_dps / 1e6;
+            dps_b4k_rec[t] = r4k.rec_dps / 1e6;
+        }
+
+        const sortF64 = struct {
+            fn lt(_: void, a: f64, b: f64) bool {
+                return a < b;
+            }
+        }.lt;
+        std.mem.sort(f64, dps_a, {}, sortF64);
+        std.mem.sort(f64, p50_a, {}, sortF64);
+        std.mem.sort(f64, p95_a, {}, sortF64);
+        std.mem.sort(f64, p99_a, {}, sortF64);
+        std.mem.sort(f64, dps_rec64, {}, sortF64);
+        std.mem.sort(f64, dps_inc16, {}, sortF64);
+        std.mem.sort(f64, dps_rec16, {}, sortF64);
+        std.mem.sort(f64, dps_b4k_inc, {}, sortF64);
+        std.mem.sort(f64, dps_b4k_rec, {}, sortF64);
+
+        print("TRIALS mode={s} cpu={d} n={d} contracts_active={}\n", .{ mode_name, currentCpu(), trials, malm_rt.safe_mode });
+        print("  BenchA_64_inc_M_dps:  median={d:.2}  p05={d:.2}  p95={d:.2}  min={d:.2}  max={d:.2}\n", .{
+            percentileF64(dps_a, 50, 100), percentileF64(dps_a, 5, 100), percentileF64(dps_a, 95, 100), dps_a[0], dps_a[trials - 1],
+        });
+        print("  BenchA_64_batch_us:   p50_med={d:.2} (p95={d:.2})  p95_med={d:.2} (p95={d:.2})  p99_med={d:.2} (p95={d:.2})\n", .{
+            percentileF64(p50_a, 50, 100), percentileF64(p50_a, 95, 100),
+            percentileF64(p95_a, 50, 100), percentileF64(p95_a, 95, 100),
+            percentileF64(p99_a, 50, 100), percentileF64(p99_a, 95, 100),
+        });
+        print("  BenchA_64_rec_M_dps:  median={d:.2}  p05={d:.2}  p95={d:.2}  (inc/rec={d:.2}x)\n", .{
+            percentileF64(dps_rec64, 50, 100), percentileF64(dps_rec64, 5, 100), percentileF64(dps_rec64, 95, 100),
+            percentileF64(dps_a, 50, 100) / @max(percentileF64(dps_rec64, 50, 100), 0.001),
+        });
+        print("  Desktop_16_M_dps:     inc_med={d:.2}  rec_med={d:.2}  (inc/rec={d:.2}x)\n", .{
+            percentileF64(dps_inc16, 50, 100), percentileF64(dps_rec16, 50, 100),
+            percentileF64(dps_inc16, 50, 100) / @max(percentileF64(dps_rec16, 50, 100), 0.001),
+        });
+        print("  Wyhash_4096_M_dps:    inc_med={d:.2} (p05={d:.2} p95={d:.2})  rec_med={d:.2} (p05={d:.2} p95={d:.2})  (inc/rec={d:.1}x)\n", .{
+            percentileF64(dps_b4k_inc, 50, 100), percentileF64(dps_b4k_inc, 5, 100), percentileF64(dps_b4k_inc, 95, 100),
+            percentileF64(dps_b4k_rec, 50, 100), percentileF64(dps_b4k_rec, 5, 100), percentileF64(dps_b4k_rec, 95, 100),
+            percentileF64(dps_b4k_inc, 50, 100) / @max(percentileF64(dps_b4k_rec, 50, 100), 0.001),
+        });
+        return 0;
+    }
+
+    // ========================================================================
+    // Full Verification + Single Detailed Profile Run
+    // ========================================================================
+    print("=== STRÖM (Project 4) Audited Specialized Aggregator & Experiment Suite ===\n", .{});
+    print("Build mode={s} malm_contracts_active={} pinned={} active_cpu={d} datom_bytes={d} runtime_page_bytes={d}\n", .{
+        mode_name, malm_rt.safe_mode, pinned, cpu_now, @sizeOf(Datom), os_page_size,
     });
 
-    // Separate allocator for harness buffers vs engine working set
     var harness_alloc = std.heap.page_allocator;
     var engine_tracker = TrackingAllocator{ .parent = std.heap.page_allocator };
     const eng_alloc = engine_tracker.allocator();
 
-    // Allocate 16 KB page-aligned segment buffer for the 200,000-Datom workload
+    // Standalone correctness checks: causal provenance, hysteresis anti-flapping, adversarial View B
+    const scen_ok = runStandaloneScenarios();
+    print("[CHECK] Standalone scenarios (TMS provenance + 72C/65C 15s hysteresis + 64-key adversarial View B): {s}\n", .{
+        if (scen_ok) "PASS" else "FAIL",
+    });
+    if (!scen_ok) return 1;
+
+    // Generate synthetic 200,000-Datom stream
     const raw_datoms = try harness_alloc.alignedAlloc(Datom, .fromByteUnits(PAGE_SIZE), TOTAL_DATOMS);
     defer harness_alloc.free(raw_datoms);
-    generateWorkload(raw_datoms);
-
-    // Allocate Undo journal + 101 Keyframe snapshots (epochs 0..100) + batch latency array
-    const undo_log = try harness_alloc.alloc(UndoEntry, TOTAL_DATOMS);
-    defer harness_alloc.free(undo_log);
-    const keyframes = try harness_alloc.alloc(KeyframeSnapshot, NUM_EPOCHS + 1);
-    defer harness_alloc.free(keyframes);
-    var epoch_hashes: [NUM_EPOCHS + 1]u64 = @splat(0);
+    generateWorkload(raw_datoms, MAX_WINDOWS, MAX_WORKSPACES, MAX_ASKS, MAX_WORKERS);
 
     const batch_lat_ns = try harness_alloc.alloc(u64, NUM_BATCHES);
     defer harness_alloc.free(batch_lat_ns);
 
-    // 1. Verify Radul-Sussman TMS multi-cause provenance & auto-retraction scenario
-    const tms_ok = runTmsScenarioVerification();
-    print("[CHECK] Radul-Sussman TMS causal provenance + multi-cause auto-retraction: {s}\n", .{
-        if (tms_ok) "PASS" else "FAIL",
-    });
-    if (!tms_ok) return error.TmsScenarioFailed;
-
-    // 2. Allocate STRÖM Engine inside its dedicated TrackingAllocator
+    // Allocate ALL engine runtime structures inside TrackingAllocator (fixes Audit M3!):
+    //   1. StromEngine (incl. 4,096 x 24 B = 98,304 B obs ring)
+    //   2. CircularUndoRing (262,144 x 20 B = 5,242,880 B pre-faulted!)
+    //   3. KeyframeStore (101 x KeyframeSnapshot)
     const eng = try eng_alloc.create(StromEngine);
     defer eng_alloc.destroy(eng);
     eng.* = StromEngine.init();
 
+    var undo_ring = try CircularUndoRing.init(eng_alloc, UNDO_RING_CAP);
+    defer undo_ring.deinit(eng_alloc);
+
+    const keyframes = try eng_alloc.alloc(KeyframeSnapshot, NUM_EPOCHS + 1);
+    defer eng_alloc.free(keyframes);
+    @memset(keyframes, std.mem.zeroes(KeyframeSnapshot));
+
+    var epoch_hashes: [NUM_EPOCHS + 1]u64 = @splat(0);
+
     const eng_bytes_init = engine_tracker.live;
     const mem_start = readProcMem();
 
-    // Epoch 0 snapshot (before any datoms)
     keyframes[0] = eng.captureKeyframe(0);
-    epoch_hashes[0] = eng.viewStateHash();
+    epoch_hashes[0] = eng.fullStateHash();
 
-    // 3. Timed 200,000-Datom Ingestion Across All 3 Simultaneous Standing Views
+    // 3. Timed 200,000-Datom Ingestion writing every datom to the tracked CircularUndoRing
     var eng_bytes_25: u64 = 0;
     var eng_bytes_50: u64 = 0;
     var eng_bytes_75: u64 = 0;
@@ -1583,16 +2662,14 @@ pub fn main() !void {
         const base = b * BATCH_SIZE;
         const tb0 = nowNs();
         for (0..BATCH_SIZE) |j| {
-            const idx = base + j;
-            eng.ingestDatom(&raw_datoms[idx], &undo_log[idx], true);
+            eng.ingestDatom(&raw_datoms[base + j], &undo_ring, true);
         }
-        const tb1 = nowNs();
-        batch_lat_ns[b] = tb1 - tb0;
+        batch_lat_ns[b] = nowNs() - tb0;
 
         if ((b + 1) % BATCHES_PER_EPOCH == 0) {
             const ep = (b + 1) / BATCHES_PER_EPOCH;
             keyframes[ep] = eng.captureKeyframe(@intCast(base + BATCH_SIZE));
-            epoch_hashes[ep] = eng.viewStateHash();
+            epoch_hashes[ep] = eng.fullStateHash();
         }
         if (b == NUM_BATCHES / 4) {
             eng_bytes_25 = engine_tracker.live;
@@ -1605,72 +2682,53 @@ pub fn main() !void {
             rss_75 = readProcMem().vm_rss_kb;
         }
     }
-    const t_ingest_end = nowNs();
-    const total_ingest_ns = t_ingest_end - t_ingest_start;
+    const total_ingest_ns = nowNs() - t_ingest_start;
     const eng_bytes_100 = engine_tracker.live;
     const mem_after_200k = readProcMem();
 
-    // Verify Differential Oracle at end of 200,000-Datom stream
     const oracle_ok = eng.verifyDifferentialOracle();
-    print("[CHECK] Differential oracle (incremental DBSP+TMS == from-scratch recompute): {s}\n", .{
-        if (oracle_ok) "PASS" else "FAIL",
+    const win_oracle_ok = eng.verifySlidingWindowOracle();
+    const tip_replay_ok = (eng.fullStateHash() == replayLogOracle(raw_datoms, TOTAL_DATOMS, 0, 0, 0));
+    print("[CHECK] Differential oracle + sliding-window oracle + independent log-replay oracle: {s}\n", .{
+        if (oracle_ok and win_oracle_ok and tip_replay_ok) "PASS" else "FAIL",
     });
-    if (!oracle_ok) return error.OracleMismatch;
+    if (!oracle_ok or !win_oracle_ok or !tip_replay_ok) return 1;
 
-    // Sort batch latencies to compute p50, p95, p99, p99.9, max
     std.mem.sort(u64, batch_lat_ns, {}, std.sort.asc(u64));
-    const p50_ns = percentile(batch_lat_ns, 50, 100);
-    const p95_ns = percentile(batch_lat_ns, 95, 100);
-    const p99_ns = percentile(batch_lat_ns, 99, 100);
-    const p999_ns = percentile(batch_lat_ns, 999, 1000);
-    const max_ns = batch_lat_ns[batch_lat_ns.len - 1];
+    const throughput_dps = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1e9) / @as(f64, @floatFromInt(@max(total_ingest_ns, 1)));
 
-    const throughput_dps: f64 = (@as(f64, @floatFromInt(TOTAL_DATOMS)) * 1_000_000_000.0) / @as(f64, @floatFromInt(total_ingest_ns));
-
-    print("\n--- Ingestion Throughput & Latency (200,000 Datoms, 10,000 x 20-Datom batches, CPU {d}) ---\n", .{currentCpu()});
-    print("Total elapsed:     {d:.3} ms\n", .{@as(f64, @floatFromInt(total_ingest_ns)) / 1_000_000.0});
-    print("Throughput:        {d:.0} Datoms/sec ({d:.2} M Datoms/sec)\n", .{ throughput_dps, throughput_dps / 1_000_000.0 });
-    print("Batch p50 latency: {d:.3} us ({d} ns)\n", .{ @as(f64, @floatFromInt(p50_ns)) / 1000.0, p50_ns });
-    print("Batch p95 latency: {d:.3} us ({d} ns)\n", .{ @as(f64, @floatFromInt(p95_ns)) / 1000.0, p95_ns });
-    print("Batch p99 latency: {d:.3} us ({d} ns)\n", .{ @as(f64, @floatFromInt(p99_ns)) / 1000.0, p99_ns });
-    print("Batch p99.9 lat:   {d:.3} us ({d} ns)\n", .{ @as(f64, @floatFromInt(p999_ns)) / 1000.0, p999_ns });
-    print("Batch max latency: {d:.3} us ({d} ns)\n", .{ @as(f64, @floatFromInt(max_ns)) / 1000.0, max_ns });
-
-    print("\n--- Standing Views Summary ---\n", .{});
-    print("View A (segel ⋈ ws ⋈ thermal): live_join_rows={d} focused_hot={d} join_deltas={d} ring_live={d}/{d} ring_evicted={d} ring_bytes={d}\n", .{
-        eng.join_live_rows,
-        eng.join_focused_hot_rows,
-        eng.join_delta_emits,
-        eng.obs_ring_state.count,
-        eng.obs_ring_state.cap,
-        eng.obs_ring_state.total_evicted,
-        dbsp.window_mem_bytes(&eng.obs_ring_state),
+    print("\n--- Bench A: Fixed-Slot Specialized Aggregator (200k synthetic Datoms, CPU {d}, {s}) ---\n", .{ currentCpu(), mode_name });
+    print("Total elapsed:     {d:.2} ms | Throughput: {d:.2} M Datoms/sec\n", .{
+        @as(f64, @floatFromInt(total_ingest_ns)) / 1e6, throughput_dps / 1e6,
     });
-    print("View B (varv Decision Compression): peak_open_asks={d} -> peak_decision_batches={d} (ratio={d:.2}x, cur_asks={d}, cur_batches={d})\n", .{
-        eng.peak_open_asks,
-        eng.peak_open_batches,
-        @as(f64, @floatFromInt(eng.peak_open_asks)) / @as(f64, @floatFromInt(@max(eng.peak_open_batches, 1))),
-        eng.cur_open_asks,
-        eng.open_batches,
+    print("Batch latency:     p50={d:.2} us  p95={d:.2} us  p99={d:.2} us  p99.9={d:.2} us  max={d:.2} us (24 MHz timer = 41.67 ns quant)\n", .{
+        @as(f64, @floatFromInt(percentile(batch_lat_ns, 50, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(batch_lat_ns, 95, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(batch_lat_ns, 99, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(batch_lat_ns, 999, 1000))) / 1000.0,
+        @as(f64, @floatFromInt(batch_lat_ns[batch_lat_ns.len - 1])) / 1000.0,
+    });
+    print("View A (window⋈ws⋈thermal): live_rows={d} focused_hot={d} emits={d} obs_ring={d}/{d} ({d} B exact @ 24 B/slot, evicted={d})\n", .{
+        eng.join_live_rows, eng.join_focused_hot_rows, eng.join_delta_emits,
+        eng.obs_ring_state.count, eng.obs_ring_state.cap, dbsp.window_sample_bytes(&eng.obs_ring_state),
+        eng.obs_ring_state.total_evicted,
+    });
+    print("View B (key-grouping GROUP BY): peak_asks={d} -> peak_groups={d} (skewed input ratio={d:.2}x; cur_asks={d}, cur_groups={d})\n", .{
+        eng.peak_open_asks, eng.peak_open_groups,
+        @as(f64, @floatFromInt(eng.peak_open_asks)) / @as(f64, @floatFromInt(@max(eng.peak_open_groups, 1))),
+        eng.cur_open_asks, eng.open_groups,
     });
     const prov = eng.traceThermalProvenance();
-    print("View C (Radul-Sussman TMS): triggers={d} auto_retractions={d} tip_active={} tip_hogs={d} (chain: worker={d}->action={d}->jj_change={d})\n", .{
-        eng.tms_triggers,
-        eng.tms_auto_retractions,
-        prov.active,
-        prov.active_hog_count,
-        prov.worker_id,
-        prov.action_id,
-        prov.change_id,
+    print("View C (4-level ref-count): raw_triggers={d} raw_retracts={d} (flapping on synthetic uniform 48-90C) | hyst(72C/65C,15s) triggers={d} clears={d} | tip_active={} hogs={d}\n", .{
+        eng.tms_triggers, eng.tms_auto_retractions, eng.hyst_triggers, eng.hyst_clears, prov.active, prov.active_hog_count,
     });
 
-    // 4. Time-Travel Scrub Benchmark across 100 Timestamps (Reverse + Forward + 100 Random Jumps)
-    const tip_hash = eng.viewStateHash();
+    // 4. Time-Travel Scrub + Independent Ground-Truth Log Replay Oracle on ALL 100 Random Jumps!
+    const tip_hash = eng.fullStateHash();
     var rev_lat_ns: [NUM_EPOCHS]u64 = undefined;
     var fwd_lat_ns: [NUM_EPOCHS]u64 = undefined;
     var rand_lat_ns: [NUM_EPOCHS]u64 = undefined;
 
-    // 4a. Sequential Reverse Scrub: Epoch 100 -> 99 -> ... -> 0 using ONLY DBSP inverse deltas!
     var cursor: usize = TOTAL_DATOMS;
     for (0..NUM_EPOCHS) |step| {
         const target_ep = NUM_EPOCHS - 1 - step;
@@ -1678,17 +2736,13 @@ pub fn main() !void {
         const ts0 = nowNs();
         while (cursor > target_tx) {
             cursor -= 1;
-            eng.applyInverseUndo(&undo_log[cursor]);
+            const u = undo_ring.getLogical(cursor) orelse return 1;
+            eng.applyInverseUndo(u);
         }
-        const ts1 = nowNs();
-        rev_lat_ns[step] = ts1 - ts0;
-        if (eng.viewStateHash() != epoch_hashes[target_ep]) {
-            print("[FAIL] Reverse scrub hash mismatch at epoch {d}!\n", .{target_ep});
-            return error.ReverseScrubMismatch;
-        }
+        rev_lat_ns[step] = nowNs() - ts0;
+        if (eng.fullStateHash() != epoch_hashes[target_ep]) return 1;
     }
 
-    // 4b. Sequential Forward Scrub: Epoch 0 -> 1 -> ... -> 100 using forward deltas!
     for (0..NUM_EPOCHS) |step| {
         const target_ep = step + 1;
         const target_tx = target_ep * BATCHES_PER_EPOCH * BATCH_SIZE;
@@ -1697,29 +2751,21 @@ pub fn main() !void {
             eng.ingestDatom(&raw_datoms[cursor], null, false);
             cursor += 1;
         }
-        const ts1 = nowNs();
-        fwd_lat_ns[step] = ts1 - ts0;
-        if (eng.viewStateHash() != epoch_hashes[target_ep]) {
-            print("[FAIL] Forward scrub hash mismatch at epoch {d}!\n", .{target_ep});
-            return error.ForwardScrubMismatch;
-        }
+        fwd_lat_ns[step] = nowNs() - ts0;
+        if (eng.fullStateHash() != epoch_hashes[target_ep]) return 1;
     }
-    if (eng.viewStateHash() != tip_hash) return error.RoundTripHashMismatch;
+    if (eng.fullStateHash() != tip_hash) return 1;
 
-    // 4c. 100 Random-Access Scrub Jumps across all timestamps [0..TOTAL_DATOMS]
-    //     Uses nearest keyframe <= target + incremental forward deltas (or inverse deltas when closer!)
     var scrub_rng = SplitMix64{ .state = 0xCAFE_BABE_100 };
     for (0..NUM_EPOCHS) |i| {
-        // Pick an arbitrary intra-epoch target timestamp AND verify against an epoch checkpoint jump
         const target_ep: usize = @intCast(scrub_rng.range(NUM_EPOCHS + 1));
         const intra_off: usize = if (target_ep == NUM_EPOCHS) 0 else @intCast(scrub_rng.range(BATCHES_PER_EPOCH * BATCH_SIZE));
         const target_tx = target_ep * BATCHES_PER_EPOCH * BATCH_SIZE + intra_off;
 
         const ts0 = nowNs();
         const dist_direct = if (target_tx >= cursor) target_tx - cursor else cursor - target_tx;
-        const dist_from_kf = intra_off;
-        if (dist_from_kf < dist_direct) {
-            eng.restoreKeyframe(&keyframes[target_ep], eng.tombstone_win_mask);
+        if (intra_off < dist_direct) {
+            eng.restoreKeyframe(&keyframes[target_ep], eng.tombstone_win_mask, eng.tombstone_ask_mask, eng.tombstone_worker_mask);
             cursor = target_ep * BATCHES_PER_EPOCH * BATCH_SIZE;
             while (cursor < target_tx) {
                 eng.ingestDatom(&raw_datoms[cursor], null, false);
@@ -1733,108 +2779,171 @@ pub fn main() !void {
         } else {
             while (cursor > target_tx) {
                 cursor -= 1;
-                eng.applyInverseUndo(&undo_log[cursor]);
+                const u = undo_ring.getLogical(cursor) orelse return 1;
+                eng.applyInverseUndo(u);
             }
         }
-        const ts1 = nowNs();
-        rand_lat_ns[i] = ts1 - ts0;
+        rand_lat_ns[i] = nowNs() - ts0;
 
-        // Also assert differential oracle holds after EVERY random jump
-        if (!eng.verifyDifferentialOracle()) return error.RandomJumpOracleMismatch;
+        // Ground-truth check against independent from-scratch log replay oracle (fixes Audit M6/m8!)
+        const expected_hash = replayLogOracle(raw_datoms, target_tx, eng.tombstone_win_mask, eng.tombstone_ask_mask, eng.tombstone_worker_mask);
+        if (eng.fullStateHash() != expected_hash) return 1;
     }
 
-    // Return to tip via keyframe[100] and verify exact equivalence
-    eng.restoreKeyframe(&keyframes[NUM_EPOCHS], eng.tombstone_win_mask);
-    if (eng.viewStateHash() != tip_hash) return error.KeyframeTipMismatch;
+    // All-entity privacy tombstones (window 5, ask 7, worker 2) + post-tombstone assert drop check!
+    eng.restoreKeyframe(&keyframes[NUM_EPOCHS], 0, 0, 0);
+    const tomb_win = Datom{ .tx_ns = 9_999_999_999_991, .tx_seq = 999_991, .entity = 5, .val_raw = 0, .attr_id = ATTR_SYN_WIN_WS, .val_len = 0, .val_kind = .snabb_imm, .op = .tombstone, .producer = @intFromEnum(Producer.factd), .flags = 0 };
+    const tomb_ask = Datom{ .tx_ns = 9_999_999_999_992, .tx_seq = 999_992, .entity = 7, .val_raw = 0, .attr_id = ATTR_VARV_ASK_GROUP, .val_len = 0, .val_kind = .snabb_imm, .op = .tombstone, .producer = @intFromEnum(Producer.factd), .flags = 0 };
+    const tomb_wrk = Datom{ .tx_ns = 9_999_999_999_993, .tx_seq = 999_993, .entity = 2, .val_raw = 0, .attr_id = ATTR_SYN_WORKER_ACT, .val_len = 0, .val_kind = .snabb_imm, .op = .tombstone, .producer = @intFromEnum(Producer.factd), .flags = 0 };
+    eng.ingestDatom(&tomb_win, null, false);
+    eng.ingestDatom(&tomb_ask, null, false);
+    eng.ingestDatom(&tomb_wrk, null, false);
 
-    // 4d. Privacy Tombstone Non-Resurrection Check
-    const tomb_d = Datom{
-        .tx_ns = 9_999_999_999_999,
-        .tx_seq = 999_999,
-        .entity = 5,
-        .val_raw = 0,
-        .attr_id = ATTR_SEGEL_WIN_WS,
-        .val_len = 0,
-        .val_kind = .snabb_imm,
-        .op = .tombstone,
-        .producer = @intFromEnum(Producer.factd),
-        .flags = 0,
-    };
-    eng.ingestDatom(&tomb_d, null, false);
-    eng.restoreKeyframe(&keyframes[50], eng.tombstone_win_mask);
-    if (eng.win_present[5] != 0) return error.TombstoneResurrected;
+    // Post-tombstone assertions MUST be actively dropped!
+    const late_win = Datom{ .tx_ns = 9_999_999_999_994, .tx_seq = 999_994, .entity = 5, .val_raw = 1, .attr_id = ATTR_SYN_WIN_WS, .val_len = 0, .val_kind = .snabb_imm, .op = .assert, .producer = @intFromEnum(Producer.segel), .flags = 0 };
+    const late_ask = Datom{ .tx_ns = 9_999_999_999_995, .tx_seq = 999_995, .entity = 7, .val_raw = 0x1001, .attr_id = ATTR_VARV_ASK_GROUP, .val_len = 0, .val_kind = .snabb_imm, .op = .assert, .producer = @intFromEnum(Producer.varv), .flags = 0 };
+    const late_wrk = Datom{ .tx_ns = 9_999_999_999_996, .tx_seq = 999_996, .entity = 2, .val_raw = 3, .attr_id = ATTR_SYN_WORKER_ACT, .val_len = 0, .val_kind = .snabb_imm, .op = .assert, .producer = @intFromEnum(Producer.varv), .flags = 0 };
+    eng.ingestDatom(&late_win, null, false);
+    eng.ingestDatom(&late_ask, null, false);
+    eng.ingestDatom(&late_wrk, null, false);
+    if (eng.win_present[5] != 0 or eng.ask_present[7] != 0 or eng.worker_present[2] != 0) return 1;
+
+    // Scrub back to epoch 50 and verify tombstoned entities do NOT resurrect AND match ground-truth oracle!
+    eng.restoreKeyframe(&keyframes[50], eng.tombstone_win_mask, eng.tombstone_ask_mask, eng.tombstone_worker_mask);
+    if (eng.win_present[5] != 0 or eng.ask_present[7] != 0 or eng.worker_present[2] != 0) return 1;
+    const ep50_tomb_oracle = replayLogOracle(raw_datoms, 50 * BATCHES_PER_EPOCH * BATCH_SIZE, eng.tombstone_win_mask, eng.tombstone_ask_mask, eng.tombstone_worker_mask);
+    if (eng.fullStateHash() != ep50_tomb_oracle) return 1;
 
     std.mem.sort(u64, &rev_lat_ns, {}, std.sort.asc(u64));
     std.mem.sort(u64, &fwd_lat_ns, {}, std.sort.asc(u64));
     std.mem.sort(u64, &rand_lat_ns, {}, std.sort.asc(u64));
 
-    print("\n--- Time-Travel Scrub Across 100 Timestamps (60 fps budget = 16,667 us) ---\n", .{});
-    print("[CHECK] 100-epoch reverse+forward bit-exact hash equivalence + privacy tombstone: PASS\n", .{});
-    print("Reverse 1-epoch inverse-delta (2,000 datoms): p50={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
+    print("\n--- In-RAM Time-Travel Scrub (100 ts, independent log-replay oracle checked; excludes render/IPC) ---\n", .{});
+    print("[CHECK] 100-epoch reverse/forward + 100 random jumps (ground-truth oracle) + all-entity tombstone & post-tombstone drop: PASS\n", .{});
+    print("Reverse 1-epoch (2,000 datoms): p50={d:.2} us  p95={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
         @as(f64, @floatFromInt(percentile(&rev_lat_ns, 50, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(&rev_lat_ns, 95, 100))) / 1000.0,
         @as(f64, @floatFromInt(percentile(&rev_lat_ns, 99, 100))) / 1000.0,
         @as(f64, @floatFromInt(rev_lat_ns[NUM_EPOCHS - 1])) / 1000.0,
     });
-    print("Forward 1-epoch delta (2,000 datoms):         p50={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
+    print("Forward 1-epoch (2,000 datoms): p50={d:.2} us  p95={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
         @as(f64, @floatFromInt(percentile(&fwd_lat_ns, 50, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(&fwd_lat_ns, 95, 100))) / 1000.0,
         @as(f64, @floatFromInt(percentile(&fwd_lat_ns, 99, 100))) / 1000.0,
         @as(f64, @floatFromInt(fwd_lat_ns[NUM_EPOCHS - 1])) / 1000.0,
     });
-    print("Random-access jump (keyframe+delta, 100 ts):  p50={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
+    print("Random jump (kf+delta, 100 ts): p50={d:.2} us  p95={d:.2} us  p99={d:.2} us  max={d:.2} us\n", .{
         @as(f64, @floatFromInt(percentile(&rand_lat_ns, 50, 100))) / 1000.0,
+        @as(f64, @floatFromInt(percentile(&rand_lat_ns, 95, 100))) / 1000.0,
         @as(f64, @floatFromInt(percentile(&rand_lat_ns, 99, 100))) / 1000.0,
         @as(f64, @floatFromInt(rand_lat_ns[NUM_EPOCHS - 1])) / 1000.0,
     });
 
-    // 5. High-Churn Memory Bounding Soak: replay 1,000,000 more Datoms (5x stream) and check heap/RSS!
+    // 5. +1,000,000-Datom High-Churn Soak WITH Bounded Circular UndoRing ACTIVE (NEVER undo=null!)
+    eng.tombstone_win_mask = 0;
+    eng.tombstone_ask_mask = 0;
+    eng.tombstone_worker_mask = 0;
     for (0..5) |_| {
         for (raw_datoms) |*d| {
-            eng.ingestDatom(d, null, true);
+            eng.ingestDatom(d, &undo_ring, true);
         }
     }
     const eng_bytes_1m = engine_tracker.live;
     const eng_peak_1m = engine_tracker.peak;
     const mem_after_1m = readProcMem();
 
-    print("\n--- Bounded Memory Profile (Engine Heap + Kernel /proc/self/status RSS) ---\n", .{});
-    print("Engine heap live bytes: init={d}  25%={d}  50%={d}  75%={d}  100%(200k)={d}  +1M_churn={d}  peak={d}  allocs={d}\n", .{
+    const obs_conserved = (eng.obs_ring_state.total_pushed == @as(u64, eng.obs_ring_state.count) + eng.obs_ring_state.total_evicted);
+    const undo_conserved = (undo_ring.ring.total_pushed == @as(u64, undo_ring.ring.count) + undo_ring.ring.total_evicted);
+    const soak_win_oracle = eng.verifySlidingWindowOracle();
+
+    print("\n--- Honest Bounded Memory Profile (Engine + Circular UndoRing + Keyframes ALL Tracked!) ---\n", .{});
+    print("Tracked breakdown: engine={d} B  undo_ring={d} B ({d} x 20 B)  keyframes={d} B ({d} x {d} B)  total={d} B ({d:.2} MiB)\n", .{
+        @sizeOf(StromEngine),
+        undo_ring.byteFootprint(), UNDO_RING_CAP,
+        keyframes.len * @sizeOf(KeyframeSnapshot), keyframes.len, @sizeOf(KeyframeSnapshot),
+        eng_bytes_init, @as(f64, @floatFromInt(eng_bytes_init)) / (1024.0 * 1024.0),
+    });
+    print("Tracked heap live: init={d}  25%={d}  50%={d}  75%={d}  200k={d}  +1M_soak={d}  peak={d}  allocs={d}\n", .{
         eng_bytes_init, eng_bytes_25, eng_bytes_50, eng_bytes_75, eng_bytes_100, eng_bytes_1m, eng_peak_1m, engine_tracker.allocs,
     });
-    print("Process VmRSS / VmHWM:  start={d} KB  25%={d} KB  50%={d} KB  75%={d} KB  200k={d} KB  +1M_churn={d} KB  VmHWM={d} KB\n", .{
+    print("Process VmRSS/HWM: start={d} KB  25%={d} KB  50%={d} KB  75%={d} KB  200k={d} KB  +1M_soak={d} KB  VmHWM={d} KB\n", .{
         mem_start.vm_rss_kb, rss_25, rss_50, rss_75, mem_after_200k.vm_rss_kb, mem_after_1m.vm_rss_kb, mem_after_1m.vm_hwm_kb,
     });
-    print("Ring eviction check:    pushed={d} == live({d}) + evicted({d}) -> {s}\n", .{
-        eng.obs_ring_state.total_pushed,
-        eng.obs_ring_state.count,
-        eng.obs_ring_state.total_evicted,
-        if (eng.obs_ring_state.total_pushed == @as(u64, eng.obs_ring_state.count) + eng.obs_ring_state.total_evicted and
-            eng.obs_ring_state.count <= SLIDING_WIN_CAP and eng_bytes_1m == eng_bytes_init) "PASS (ZERO GROWTH)" else "FAIL",
+    print("obs_ring check:    pushed={d} == live({d}) + evicted({d}) | window_oracle={} | bytes={d} B\n", .{
+        eng.obs_ring_state.total_pushed, eng.obs_ring_state.count, eng.obs_ring_state.total_evicted,
+        soak_win_oracle, dbsp.window_sample_bytes(&eng.obs_ring_state),
     });
-    if (eng_bytes_1m != eng_bytes_init) return error.MemoryNotBounded;
+    print("undo_ring check:   pushed={d} == live({d}) + evicted({d}) | bytes={d} B (ACTIVE during +1M soak!)\n", .{
+        undo_ring.ring.total_pushed, undo_ring.ring.count, undo_ring.ring.total_evicted,
+        dbsp.window_undo_bytes(&undo_ring.ring),
+    });
+    if (!obs_conserved or !undo_conserved or !soak_win_oracle or eng_bytes_1m != eng_bytes_init) return 1;
 
-    // 6. Benchmark B: Scale-Out Dynamic Hash-Indexed Z-Set Join (16,384 Entities, L2-Resident)
-    const scale = try runScaleOutHashJoinBench(harness_alloc);
-    print("\n--- Benchmark B: Scale-Out Hash-Indexed Z-Set Join (16,384 entities, 32k slots, 200k Datoms) ---\n", .{});
-    print("Table footprint:   {d} bytes ({d:.1} KB) | oracle={s}\n", .{
-        scale.table_bytes,
-        @as(f64, @floatFromInt(scale.table_bytes)) / 1024.0,
-        if (scale.oracle_ok) "PASS" else "FAIL",
-    });
-    print("Throughput:        {d:.0} Datoms/sec ({d:.2} M Datoms/sec)\n", .{
-        scale.throughput_dps, scale.throughput_dps / 1_000_000.0,
-    });
-    print("Batch latency:     p50={d:.3} us  p99={d:.3} us  p99.9={d:.3} us  max={d:.3} us\n", .{
-        scale.p50_us, scale.p99_us, scale.p999_us, scale.max_us,
-    });
-    print("Final state:       live_entities={d} live_join_rows={d} active_groups={d}/{d}\n", .{
-        scale.live_entities, scale.live_join_rows, scale.active_groups, SCALE_GROUPS,
-    });
-    if (!scale.oracle_ok) return error.ScaleOutOracleMismatch;
+    // 6. Experiment 1A: Incremental vs Full-Recompute-Per-Batch across Desktop (16, 64) & Scale-Out (4096, 16384)
+    const cmp16 = try runDesktopRecomputeCompare(harness_alloc, 16, 4, 16, 8);
+    const cmp64 = try runDesktopRecomputeCompare(harness_alloc, 64, 8, 64, 16);
+    const scale4k = try runScaleOutWyhashJoinBench(harness_alloc, 4096, 8192, 256, 500);
+    const scale16k = try runScaleOutWyhashJoinBench(harness_alloc, 16384, 32768, 1024, 250);
+    if (!cmp16.hash_match or !cmp64.hash_match or !scale4k.oracle_ok or !scale16k.oracle_ok) return 1;
 
-    // 7. Benchmark C: virke.facts FORMAT_VERSION_V2 SoA Columnar 16-Lane SIMD Bootstrap Scan
-    const soa = try runSoaSimdBootstrapBench(harness_alloc, raw_datoms);
-    print("\n--- Benchmark C: virke.facts v2 SoA Columnar 16-Lane SIMD Cold Bootstrap (200k Datoms) ---\n", .{});
-    print("Scan elapsed:      {d:.2} us  | matched={d}  | scan_rate={d:.2} M Datoms/sec\n", .{
-        soa.elapsed_us, soa.matched, soa.dps / 1_000_000.0,
+    print("\n--- Experiment 1A: Incremental vs Full-Recompute-Per-Batch (20-Datom Batches, {s}, CPU {d}) ---\n", .{ mode_name, currentCpu() });
+    print("Desktop 16 ent:   inc={d:.2} M/s (p50={d:.2} p95={d:.2} us) | full_recompute={d:.2} M/s (p50={d:.2} p95={d:.2} us) | ratio={d:.2}x | match={}\n", .{
+        cmp16.inc_dps / 1e6, cmp16.inc_p50_us, cmp16.inc_p95_us,
+        cmp16.rec_dps / 1e6, cmp16.rec_p50_us, cmp16.rec_p95_us,
+        cmp16.speedup_x, cmp16.hash_match,
     });
+    print("Desktop 64 ent:   inc={d:.2} M/s (p50={d:.2} p95={d:.2} us) | full_recompute={d:.2} M/s (p50={d:.2} p95={d:.2} us) | ratio={d:.2}x | match={}\n", .{
+        cmp64.inc_dps / 1e6, cmp64.inc_p50_us, cmp64.inc_p95_us,
+        cmp64.rec_dps / 1e6, cmp64.rec_p50_us, cmp64.rec_p95_us,
+        cmp64.speedup_x, cmp64.hash_match,
+    });
+    print("Wyhash 4,096 ent: inc={d:.2} M/s (p50={d:.2} p95={d:.2} us) | full_recompute={d:.2} M/s (p50={d:.2} p95={d:.2} us) | ratio={d:.1}x | both_sides_nonzero={d} | oracle={}\n", .{
+        scale4k.inc_dps / 1e6, scale4k.inc_p50_us, scale4k.inc_p95_us,
+        scale4k.rec_dps / 1e6, scale4k.rec_p50_us, scale4k.rec_p95_us,
+        scale4k.speedup_x, scale4k.nonzero_both_sides_batches, scale4k.oracle_ok,
+    });
+    print("Wyhash 16,384 ent: inc={d:.2} M/s (p50={d:.2} p95={d:.2} p99={d:.2} us) | full_recompute={d:.2} M/s (p50={d:.2} p95={d:.2} us) | ratio={d:.1}x | table={d:.1} KB | both_sides_nonzero={d} | live={d} join={d} grps={d}/{d} | oracle={}\n", .{
+        scale16k.inc_dps / 1e6, scale16k.inc_p50_us, scale16k.inc_p95_us, scale16k.inc_p99_us,
+        scale16k.rec_dps / 1e6, scale16k.rec_p50_us, scale16k.rec_p95_us,
+        scale16k.speedup_x, @as(f64, @floatFromInt(scale16k.table_bytes)) / 1024.0,
+        scale16k.nonzero_both_sides_batches, scale16k.live_entities, scale16k.live_join_rows,
+        scale16k.active_groups, scale16k.groups, scale16k.oracle_ok,
+    });
+
+    // 7. Experiment 3: Real Cold-mmap v2 SoA Columnar File Scan + True End-to-End Backfill
+    const cold131k = try runColdMmapV2SoaBench(harness_alloc, raw_datoms, HOT_MAX_DATOMS);
+    const cold200k = try runColdMmapV2SoaBench(harness_alloc, raw_datoms, TOTAL_DATOMS);
+    print("\n--- Experiment 3: Real Cold-mmap v2 SoA Columnar File Scan & End-to-End Backfill ---\n", .{});
+    print("131,072 Datoms (1 full sealed segment, {d:.2} MiB, fadvise_DONTNEED={}):\n", .{
+        @as(f64, @floatFromInt(cold131k.file_bytes)) / (1024.0 * 1024.0), cold131k.fadvise_ok,
+    });
+    print("  Cold mmap filter-only:   {d:.1} us ({d:.2} M Datoms/sec, matched={d})\n", .{
+        cold131k.cold_filter_us, cold131k.cold_filter_dps / 1e6, cold131k.matched,
+    });
+    print("  Warm mmap filter-only:   {d:.1} us ({d:.2} M Datoms/sec)\n", .{
+        cold131k.warm_filter_us, cold131k.warm_filter_dps / 1e6,
+    });
+    print("  Cold E2E backfill (scan+remap+ingest): {d:.1} us ({d:.2} ms, {d:.2} M Datoms/sec)\n", .{
+        cold131k.cold_backfill_us, cold131k.cold_backfill_us / 1000.0, cold131k.cold_backfill_dps / 1e6,
+    });
+    print("  Warm E2E backfill (scan+remap+ingest): {d:.1} us ({d:.2} ms, {d:.2} M Datoms/sec)\n", .{
+        cold131k.warm_backfill_us, cold131k.warm_backfill_us / 1000.0, cold131k.warm_backfill_dps / 1e6,
+    });
+    print("200,000 Datoms ({d:.2} MiB, fadvise_DONTNEED={}):\n", .{
+        @as(f64, @floatFromInt(cold200k.file_bytes)) / (1024.0 * 1024.0), cold200k.fadvise_ok,
+    });
+    print("  Cold mmap filter-only:   {d:.1} us ({d:.2} M Datoms/sec, matched={d})\n", .{
+        cold200k.cold_filter_us, cold200k.cold_filter_dps / 1e6, cold200k.matched,
+    });
+    print("  Warm mmap filter-only:   {d:.1} us ({d:.2} M Datoms/sec)\n", .{
+        cold200k.warm_filter_us, cold200k.warm_filter_dps / 1e6,
+    });
+    print("  Cold E2E backfill (scan+remap+ingest): {d:.1} us ({d:.2} ms, {d:.2} M Datoms/sec)\n", .{
+        cold200k.cold_backfill_us, cold200k.cold_backfill_us / 1000.0, cold200k.cold_backfill_dps / 1e6,
+    });
+    print("  Warm E2E backfill (scan+remap+ingest): {d:.1} us ({d:.2} ms, {d:.2} M Datoms/sec)\n", .{
+        cold200k.warm_backfill_us, cold200k.warm_backfill_us / 1000.0, cold200k.warm_backfill_dps / 1e6,
+    });
+
+    return 0;
 }

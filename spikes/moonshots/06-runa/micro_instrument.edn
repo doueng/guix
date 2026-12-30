@@ -1,18 +1,28 @@
-{:runa/instrument-version 1,
+{:runa/instrument-version 2,
  :runa/sandbox
  {:verifier :malm-z3,
   :forbid-effects [:allocates :syscall :extern_call],
   :rlimit-cpu-sec 1,
   :hotswap-abi "MalmModuleHeader/v1"},
- :sgtg2/surface
- {:protocol "SGTG2",
-  :magic 844384083,
-  :version 2,
-  :caps [:grid :prose-spans :tables],
-  :triple-buffered true,
-  :tag "runa-micro-instrument:count",
-  :damage-policy :partial-row-dirty,
-  :input-ring {:spsc true, :click-dispatch :segel-click-id}},
+ :runa/stage3-prerequisites
+ {:segel-click-band
+  {:proposed-band :runa-action,
+   :base-id 80000,
+   :note
+   "Requires adding :runa-action to click-bands in projects/segel/src/clj/segel/ui.clj:113 and dispatching in handle-ui-click!"},
+  :sgtg2-input-ring
+  {:current-input-kinds
+   [:none
+    :key
+    :pointer_button
+    :pointer_scroll
+    :pointer_motion
+    :resize
+    :focus
+    :table_action],
+   :missing-for-stage3 :ui_click_id,
+   :note
+   "virke/src/sgtg2.zig InputKind does not yet carry click-id events; Tier A instruments can run via segel's existing open-hud! or new IPC click callback."}},
  :segel/ui-tree
  {:children
   [{:kind :row,
@@ -31,7 +41,7 @@
       :bg "#313244e6",
       :children
       [{:kind :text,
-        :text "SEC sha256:e82108fb3c56",
+        :text "SEC sha256:728fea48f182",
         :font-size 11.0,
         :color "#a6e3a1ff"}]}]}
    {:kind :row,
@@ -62,7 +72,7 @@
       :bg "#313244e6",
       :children
       [{:kind :text,
-        :text "varv-3: hole(? :i32)",
+        :text "varv-3: (hole :i32)",
         :font-size 11.0,
         :color "#f9e2afff"}]}
      {:kind :box,
@@ -86,11 +96,12 @@
         :bold true,
         :color "#f9e2afff"}
        {:kind :text,
-        :text "live-eval: (apply-i32-bias 4 ⦇?hole/span-bias : i32⦈)",
+        :text
+        "live-eval: (apply-i32-bias 4 ⦇hole :i32 :hole/span-bias⦈)",
         :font-size 11.5,
         :color "#a6adc8ff"}]}
      {:kind :text,
-      :text "Captured Runtime Closure σ (Hazel Fill-and-Resume):",
+      :text "Captured Runtime Closure σ (Prototype Live Evaluator):",
       :font-size 11.5,
       :color "#a6adc8ff"}
      {:kind :row,
@@ -197,7 +208,7 @@
         :padding [4 10 4 10],
         :radius 4,
         :bg "#a6e3a1ff",
-        :click-id 1001,
+        :click-id 80001,
         :children
         [{:kind :text,
           :text "[Apply Varv Fill: 0i32 => 4u64]",
@@ -208,19 +219,19 @@
         :padding [4 10 4 10],
         :radius 4,
         :bg "#313244e6",
-        :click-id 1002,
+        :click-id 80002,
         :children
         [{:kind :text,
           :text "[Ask Varv Worker to Resynthesize]",
           :font-size 11.5,
           :color "#cdd6f4ff"}]}]}],
-    :border-w 1,
     :width :full,
     :radius 7,
     :kind :column,
     :padding [10 12 10 12],
     :gap 6,
-    :border-col "#f9e2afff",
+    :border-color "#f9e2afff",
+    :border 1.0,
     :bg "#11111bf2"}
    {:children
     [{:kind :text,
@@ -231,12 +242,12 @@
       :color "#f38ba8ff"}
      {:kind :text,
       :text
-      "Slot Conflict: slot (272, 9): ⟦ fast-next-B [clk=1551,rep=2] | fast-next-A [clk=1551,rep=1] ⟧",
+      "Slot Conflict: slot (272, rank=42949672960): ⟦ fast-next-B [clk=1751,rep=2] | fast-next-A [clk=1751,rep=1] ⟧",
       :font-size 12.0,
       :color "#cdd6f4ff"}
      {:kind :text,
       :text
-      "Cycle Conflict (Mutual Move Guard): edge 272->319 [clk=1550,rep=1] materialized as ⟳CYCLE (primary keeps 319->272)",
+      "Cycle Conflict (Mutual Move Guard): edge 272->319 [clk=1750,rep=1] materialized as ⟳CYCLE (primary keeps 319->272)",
       :font-size 12.0,
       :color "#f9e2afff"}
      {:kind :row,
@@ -248,7 +259,7 @@
         :padding [4 10 4 10],
         :radius 4,
         :bg "#313244e6",
-        :click-id 2001,
+        :click-id 80011,
         :children
         [{:kind :text,
           :text "[Pick Branch A (clk-hi)]",
@@ -258,7 +269,7 @@
         :padding [4 10 4 10],
         :radius 4,
         :bg "#313244e6",
-        :click-id 2002,
+        :click-id 80012,
         :children
         [{:kind :text,
           :text "[Pick Branch B (clk-lo)]",
@@ -268,30 +279,36 @@
         :padding [4 10 4 10],
         :radius 4,
         :bg "#313244e6",
-        :click-id 2003,
+        :click-id 80013,
         :children
         [{:kind :text,
           :text "[Drop Cycle Edge ⟳]",
           :font-size 11.5,
           :color "#f38ba8ff"}]}]}],
-    :border-w 1,
     :width :full,
     :radius 7,
     :kind :column,
     :padding [10 12 10 12],
     :gap 6,
-    :border-col "#f38ba8ff",
+    :border-color "#f38ba8ff",
+    :border 1.0,
     :bg "#11111bf2"}],
-  :border-w 1.5,
   :top 24,
   :width 680,
-  :glass :popup,
   :radius 11,
-  :blur true,
+  :blur
+  {:refraction 1.0,
+   :bezel 1.0,
+   :sharp 0.35,
+   :highlight 0.25,
+   :tint "#1e1e2e",
+   :tint-alpha 0.85},
   :kind :column,
   :padding [14 16 14 16],
   :gap 10,
+  :border-color "#cba6f7ff",
   :position :absolute,
-  :border-col "#cba6f7ff",
+  :border 1.5,
+  :backdrop :wallpaper,
   :bg "#1e1e2ed9",
   :left 24}}

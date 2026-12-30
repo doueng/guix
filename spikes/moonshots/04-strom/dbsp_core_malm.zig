@@ -29,9 +29,16 @@ pub const W_MUL_MAX: i32 = 10000;
 pub const W_MUL_MIN: i32 = -10000;
 pub const W_MUL_HALF: i32 = 5000;
 pub const W_MUL_NHALF: i32 = -5000;
-pub const WIN_MAX_CAP: u32 = 65536;
+pub const WIN_MAX_CAP: u32 = 262144;
 pub const WIN_MAX_EVENTS: u64 = 1000000000000;
 pub const DATOM_BYTES: u64 = 48;
+pub const SAMPLE_BYTES: u64 = 24;
+pub const UNDO_BYTES: u64 = 20;
+pub const THERM_TRIG_DC: i64 = 720;
+pub const THERM_CLEAR_DC: i64 = 650;
+pub const PSI_TRIG_MS: i64 = 10;
+pub const PSI_CLEAR_MS: i64 = 2;
+pub const THERM_DWELL_NS: u64 = 15000000000;
 pub const WindowRingState = struct {
     cap: u32 = 4096,
     head: u32 = 0,
@@ -52,7 +59,7 @@ inline fn inv_WindowRingState(inv_s: *const WindowRingState) void {
         const total_pushed = inv_s.total_pushed;
         const total_evicted = inv_s.total_evicted;
         if (!((cap > rt(u32, 0)))) @panic("struct invariant failed");
-        if (!((cap <= rt(u32, 65536)))) @panic("struct invariant failed");
+        if (!((cap <= rt(u32, 262144)))) @panic("struct invariant failed");
         if (!((count <= cap))) @panic("struct invariant failed");
         if (!((head < cap))) @panic("struct invariant failed");
         if (!((total_pushed <= rt(u64, 1000000000000)))) @panic("struct invariant failed");
@@ -60,338 +67,364 @@ inline fn inv_WindowRingState(inv_s: *const WindowRingState) void {
         if (!((total_pushed == (@as(u64, @intCast(count)) + total_evicted)))) @panic("struct invariant failed");
     }
 }
-fn m_zset_clamp_1(x_27: i64) i64 {
-    const ret_28: i64 = blk1: { if ((x_27 < rt(i64, -1000000000))) { break :blk1 rt(i64, -1000000000); } else { if ((x_27 > rt(i64, 1000000000))) { break :blk1 rt(i64, 1000000000); } else { break :blk1 x_27; } } };
-    if (comptime safe_mode) {
-        if (!((ret_28 >= rt(i64, -1000000000)))) @panic("postcondition failed");
-        if (!((ret_28 <= rt(i64, 1000000000)))) @panic("postcondition failed");
-    }
-    return ret_28;
-}
-fn m_zset_add_sat_2(a_29: i64, b_30: i64) i64 {
-    if (comptime safe_mode) {
-        if (!((a_29 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((a_29 <= rt(i64, 1000000000)))) @panic("precondition failed");
-        if (!((b_30 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((b_30 <= rt(i64, 1000000000)))) @panic("precondition failed");
-    }
-    const ret_31: i64 = blk2: { break :blk2 m_zset_clamp_1((a_29 + b_30)); };
+fn m_zset_clamp_1(x_30: i64) i64 {
+    const ret_31: i64 = blk1: { if ((x_30 < rt(i64, -1000000000))) { break :blk1 rt(i64, -1000000000); } else { if ((x_30 > rt(i64, 1000000000))) { break :blk1 rt(i64, 1000000000); } else { break :blk1 x_30; } } };
     if (comptime safe_mode) {
         if (!((ret_31 >= rt(i64, -1000000000)))) @panic("postcondition failed");
         if (!((ret_31 <= rt(i64, 1000000000)))) @panic("postcondition failed");
-        if (!((if ((((a_29 + b_30) >= rt(i64, -1000000000)) and ((a_29 + b_30) <= rt(i64, 1000000000)))) (ret_31 == (a_29 + b_30)) else rt(bool, true)))) @panic("postcondition failed");
     }
     return ret_31;
 }
-fn m_zset_add_3(a_32: i64, b_33: i64) i64 {
+fn m_zset_add_sat_2(a_32: i64, b_33: i64) i64 {
     if (comptime safe_mode) {
         if (!((a_32 >= rt(i64, -1000000000)))) @panic("precondition failed");
         if (!((a_32 <= rt(i64, 1000000000)))) @panic("precondition failed");
         if (!((b_33 >= rt(i64, -1000000000)))) @panic("precondition failed");
         if (!((b_33 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_34: i64 = blk3: { break :blk3 (a_32 + b_33); };
+    const ret_34: i64 = blk2: { break :blk2 m_zset_clamp_1((a_32 + b_33)); };
     if (comptime safe_mode) {
-        if (!((ret_34 == (a_32 + b_33)))) @panic("postcondition failed");
+        if (!((ret_34 >= rt(i64, -1000000000)))) @panic("postcondition failed");
+        if (!((ret_34 <= rt(i64, 1000000000)))) @panic("postcondition failed");
+        if (!((if ((((a_32 + b_33) >= rt(i64, -1000000000)) and ((a_32 + b_33) <= rt(i64, 1000000000)))) (ret_34 == (a_32 + b_33)) else rt(bool, true)))) @panic("postcondition failed");
     }
     return ret_34;
 }
-fn m_zset_neg_4(a_35: i64) i64 {
+fn m_zset_add_3(a_35: i64, b_36: i64) i64 {
     if (comptime safe_mode) {
         if (!((a_35 >= rt(i64, -1000000000)))) @panic("precondition failed");
         if (!((a_35 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((b_36 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((b_36 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_36: i64 = blk4: { break :blk4 (rt(i64, 0) - a_35); };
+    const ret_37: i64 = blk3: { break :blk3 (a_35 + b_36); };
     if (comptime safe_mode) {
-        if (!((ret_36 >= rt(i64, -1000000000)))) @panic("postcondition failed");
-        if (!((ret_36 <= rt(i64, 1000000000)))) @panic("postcondition failed");
-        if (!(((a_35 + ret_36) == rt(i64, 0)))) @panic("postcondition failed");
+        if (!((ret_37 == (a_35 + b_36)))) @panic("postcondition failed");
     }
-    return ret_36;
+    return ret_37;
 }
-fn m_zset_mul_5(a_37: i32, b_38: i32) i32 {
+fn m_zset_neg_4(a_38: i64) i64 {
     if (comptime safe_mode) {
-        if (!((a_37 >= rt(i32, -10000)))) @panic("precondition failed");
-        if (!((a_37 <= rt(i32, 10000)))) @panic("precondition failed");
-        if (!((b_38 >= rt(i32, -10000)))) @panic("precondition failed");
-        if (!((b_38 <= rt(i32, 10000)))) @panic("precondition failed");
+        if (!((a_38 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((a_38 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_39: i32 = blk5: { break :blk5 (a_37 * b_38); };
+    const ret_39: i64 = blk4: { break :blk4 (rt(i64, 0) - a_38); };
     if (comptime safe_mode) {
-        if (!((ret_39 == (a_37 * b_38)))) @panic("postcondition failed");
+        if (!((ret_39 >= rt(i64, -1000000000)))) @panic("postcondition failed");
+        if (!((ret_39 <= rt(i64, 1000000000)))) @panic("postcondition failed");
+        if (!(((a_38 + ret_39) == rt(i64, 0)))) @panic("postcondition failed");
     }
     return ret_39;
 }
-fn m_thm_abelian_comm_6(a_40: i64, b_41: i64) bool {
+fn m_zset_mul_5(a_40: i32, b_41: i32) i32 {
     if (comptime safe_mode) {
-        if (!((a_40 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((a_40 <= rt(i64, 1000000000)))) @panic("precondition failed");
-        if (!((b_41 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((b_41 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((a_40 >= rt(i32, -10000)))) @panic("precondition failed");
+        if (!((a_40 <= rt(i32, 10000)))) @panic("precondition failed");
+        if (!((b_41 >= rt(i32, -10000)))) @panic("precondition failed");
+        if (!((b_41 <= rt(i32, 10000)))) @panic("precondition failed");
     }
-    const ret_42: bool = blk6: { break :blk6 (m_zset_add_3(a_40, b_41) == m_zset_add_3(b_41, a_40)); };
+    const ret_42: i32 = blk5: { break :blk5 (a_40 * b_41); };
     if (comptime safe_mode) {
-        if (!(ret_42)) @panic("postcondition failed");
+        if (!((ret_42 == (a_40 * b_41)))) @panic("postcondition failed");
     }
     return ret_42;
 }
-fn m_thm_abelian_assoc_7(a_43: i64, b_44: i64, c_45: i64) bool {
+fn m_thm_abelian_comm_6(a_43: i64, b_44: i64) bool {
     if (comptime safe_mode) {
-        if (!((a_43 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((a_43 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((b_44 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((b_44 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((c_45 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((c_45 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((a_43 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((a_43 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((b_44 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((b_44 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_46: bool = blk7: { break :blk7 (m_zset_add_3(m_zset_add_3(a_43, b_44), c_45) == m_zset_add_3(a_43, m_zset_add_3(b_44, c_45))); };
+    const ret_45: bool = blk6: { break :blk6 (m_zset_add_3(a_43, b_44) == m_zset_add_3(b_44, a_43)); };
     if (comptime safe_mode) {
-        if (!(ret_46)) @panic("postcondition failed");
+        if (!(ret_45)) @panic("postcondition failed");
     }
-    return ret_46;
+    return ret_45;
 }
-fn m_thm_abelian_identity_8(a_47: i64) bool {
+fn m_thm_abelian_assoc_7(a_46: i64, b_47: i64, c_48: i64) bool {
     if (comptime safe_mode) {
-        if (!((a_47 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((a_47 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((a_46 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((a_46 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((b_47 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((b_47 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((c_48 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((c_48 <= rt(i64, 500000000)))) @panic("precondition failed");
     }
-    const ret_48: bool = blk8: { break :blk8 ((m_zset_add_3(a_47, rt(i64, 0)) == a_47) and (m_zset_add_3(rt(i64, 0), a_47) == a_47)); };
+    const ret_49: bool = blk7: { break :blk7 (m_zset_add_3(m_zset_add_3(a_46, b_47), c_48) == m_zset_add_3(a_46, m_zset_add_3(b_47, c_48))); };
     if (comptime safe_mode) {
-        if (!(ret_48)) @panic("postcondition failed");
+        if (!(ret_49)) @panic("postcondition failed");
     }
-    return ret_48;
+    return ret_49;
 }
-fn m_thm_abelian_inverse_9(a_49: i64) bool {
+fn m_thm_abelian_identity_8(a_50: i64) bool {
     if (comptime safe_mode) {
-        if (!((a_49 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((a_49 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((a_50 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((a_50 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_50: bool = blk9: { break :blk9 ((m_zset_add_3(a_49, m_zset_neg_4(a_49)) == rt(i64, 0)) and (m_zset_neg_4(m_zset_neg_4(a_49)) == a_49)); };
+    const ret_51: bool = blk8: { break :blk8 ((m_zset_add_3(a_50, rt(i64, 0)) == a_50) and (m_zset_add_3(rt(i64, 0), a_50) == a_50)); };
     if (comptime safe_mode) {
-        if (!(ret_50)) @panic("postcondition failed");
+        if (!(ret_51)) @panic("postcondition failed");
     }
-    return ret_50;
+    return ret_51;
 }
-fn m_thm_mul_distributive_10(a_51: i16, b_52: i16, c_53: i16) bool {
+fn m_thm_abelian_inverse_9(a_52: i64) bool {
     if (comptime safe_mode) {
-        if (!((a_51 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((a_51 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((b_52 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((b_52 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((c_53 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((c_53 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((a_52 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((a_52 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_54: bool = blk10: { break :blk10 ((a_51 * (b_52 + c_53)) == ((a_51 * b_52) + (a_51 * c_53))); };
+    const ret_53: bool = blk9: { break :blk9 ((m_zset_add_3(a_52, m_zset_neg_4(a_52)) == rt(i64, 0)) and (m_zset_neg_4(m_zset_neg_4(a_52)) == a_52)); };
     if (comptime safe_mode) {
-        if (!(ret_54)) @panic("postcondition failed");
+        if (!(ret_53)) @panic("postcondition failed");
     }
-    return ret_54;
+    return ret_53;
 }
-fn m_dbsp_integrate_step_11(prev_acc_55: i64, delta_56: i64) i64 {
+fn m_thm_mul_distributive_10(a_54: i16, b_55: i16, c_56: i16) bool {
     if (comptime safe_mode) {
-        if (!((prev_acc_55 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((prev_acc_55 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((delta_56 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((delta_56 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((a_54 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((a_54 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((b_55 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((b_55 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((c_56 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((c_56 <= rt(i16, 90)))) @panic("precondition failed");
     }
-    const ret_57: i64 = blk11: { break :blk11 (prev_acc_55 + delta_56); };
+    const ret_57: bool = blk10: { break :blk10 ((a_54 * (b_55 + c_56)) == ((a_54 * b_55) + (a_54 * c_56))); };
     if (comptime safe_mode) {
-        if (!((ret_57 >= rt(i64, -1000000000)))) @panic("postcondition failed");
-        if (!((ret_57 <= rt(i64, 1000000000)))) @panic("postcondition failed");
-        if (!((ret_57 == (prev_acc_55 + delta_56)))) @panic("postcondition failed");
+        if (!(ret_57)) @panic("postcondition failed");
     }
     return ret_57;
 }
-fn m_dbsp_diff_step_12(prev_val_58: i64, curr_val_59: i64) i64 {
+fn m_dbsp_integrate_step_11(prev_acc_58: i64, delta_59: i64) i64 {
     if (comptime safe_mode) {
-        if (!((prev_val_58 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((prev_val_58 <= rt(i64, 1000000000)))) @panic("precondition failed");
-        if (!((curr_val_59 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((curr_val_59 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((prev_acc_58 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((prev_acc_58 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((delta_59 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((delta_59 <= rt(i64, 500000000)))) @panic("precondition failed");
     }
-    const ret_60: i64 = blk12: { break :blk12 (curr_val_59 - prev_val_58); };
+    const ret_60: i64 = blk11: { break :blk11 (prev_acc_58 + delta_59); };
     if (comptime safe_mode) {
-        if (!((ret_60 == (curr_val_59 - prev_val_58)))) @panic("postcondition failed");
+        if (!((ret_60 >= rt(i64, -1000000000)))) @panic("postcondition failed");
+        if (!((ret_60 <= rt(i64, 1000000000)))) @panic("postcondition failed");
+        if (!((ret_60 == (prev_acc_58 + delta_59)))) @panic("postcondition failed");
     }
     return ret_60;
 }
-fn m_thm_dbsp_d_of_i_13(acc_61: i64, s_62: i64) bool {
+fn m_dbsp_diff_step_12(prev_val_61: i64, curr_val_62: i64) i64 {
     if (comptime safe_mode) {
-        if (!((acc_61 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((acc_61 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((s_62 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((s_62 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((prev_val_61 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((prev_val_61 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!((curr_val_62 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((curr_val_62 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_63: bool = blk13: { break :blk13 (m_dbsp_diff_step_12(acc_61, m_dbsp_integrate_step_11(acc_61, s_62)) == s_62); };
+    const ret_63: i64 = blk12: { break :blk12 (curr_val_62 - prev_val_61); };
     if (comptime safe_mode) {
-        if (!(ret_63)) @panic("postcondition failed");
+        if (!((ret_63 == (curr_val_62 - prev_val_61)))) @panic("postcondition failed");
     }
     return ret_63;
 }
-fn m_thm_dbsp_i_of_d_14(prev_64: i64, curr_65: i64) bool {
+fn m_thm_dbsp_d_of_i_13(acc_64: i64, s_65: i64) bool {
     if (comptime safe_mode) {
-        if (!((prev_64 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((prev_64 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((curr_65 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((curr_65 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((acc_64 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((acc_64 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((s_65 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((s_65 <= rt(i64, 500000000)))) @panic("precondition failed");
     }
-    const ret_66: bool = blk14: { break :blk14 ((prev_64 + m_dbsp_diff_step_12(prev_64, curr_65)) == curr_65); };
+    const ret_66: bool = blk13: { break :blk13 (m_dbsp_diff_step_12(acc_64, m_dbsp_integrate_step_11(acc_64, s_65)) == s_65); };
     if (comptime safe_mode) {
         if (!(ret_66)) @panic("postcondition failed");
     }
     return ret_66;
 }
-fn m_thm_dbsp_linear_scale_15(k_67: i16, acc_68: i16, s_69: i16) bool {
+fn m_thm_dbsp_i_of_d_14(prev_67: i64, curr_68: i64) bool {
     if (comptime safe_mode) {
-        if (!((k_67 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((k_67 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((acc_68 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((acc_68 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((s_69 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((s_69 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((prev_67 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((prev_67 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((curr_68 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((curr_68 <= rt(i64, 500000000)))) @panic("precondition failed");
     }
-    const ret_70: bool = blk15: { break :blk15 (((k_67 * (acc_68 + s_69)) - (k_67 * acc_68)) == (k_67 * s_69)); };
+    const ret_69: bool = blk14: { break :blk14 ((prev_67 + m_dbsp_diff_step_12(prev_67, curr_68)) == curr_68); };
     if (comptime safe_mode) {
-        if (!(ret_70)) @panic("postcondition failed");
+        if (!(ret_69)) @panic("postcondition failed");
     }
-    return ret_70;
+    return ret_69;
 }
-fn m_dbsp_bilinear_delta_16(a_71: i16, da_72: i16, b_73: i16, db_74: i16) i16 {
+fn m_thm_dbsp_linear_scale_15(k_70: i16, acc_71: i16, s_72: i16) bool {
     if (comptime safe_mode) {
-        if (!((a_71 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((a_71 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((da_72 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((da_72 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((b_73 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((b_73 <= rt(i16, 90)))) @panic("precondition failed");
-        if (!((db_74 >= rt(i16, -90)))) @panic("precondition failed");
-        if (!((db_74 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((k_70 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((k_70 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((acc_71 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((acc_71 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((s_72 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((s_72 <= rt(i16, 90)))) @panic("precondition failed");
     }
-    const ret_75: i16 = blk16: { break :blk16 ((da_72 * b_73) + ((a_71 + da_72) * db_74)); };
+    const ret_73: bool = blk15: { break :blk15 (((k_70 * (acc_71 + s_72)) - (k_70 * acc_71)) == (k_70 * s_72)); };
     if (comptime safe_mode) {
-        if (!((ret_75 == (((a_71 + da_72) * (b_73 + db_74)) - (a_71 * b_73))))) @panic("postcondition failed");
-        if (!((ret_75 == (((da_72 * b_73) + (a_71 * db_74)) + (da_72 * db_74))))) @panic("postcondition failed");
+        if (!(ret_73)) @panic("postcondition failed");
     }
-    return ret_75;
+    return ret_73;
 }
-fn m_thm_dbsp_timetravel_inverse_17(acc_76: i64, d1_77: i64, d2_78: i64) bool {
+fn m_dbsp_bilinear_delta_16(a_74: i16, da_75: i16, b_76: i16, db_77: i16) i16 {
     if (comptime safe_mode) {
-        if (!((acc_76 >= rt(i64, -200000000)))) @panic("precondition failed");
-        if (!((acc_76 <= rt(i64, 200000000)))) @panic("precondition failed");
-        if (!((d1_77 >= rt(i64, -200000000)))) @panic("precondition failed");
-        if (!((d1_77 <= rt(i64, 200000000)))) @panic("precondition failed");
-        if (!((d2_78 >= rt(i64, -200000000)))) @panic("precondition failed");
-        if (!((d2_78 <= rt(i64, 200000000)))) @panic("precondition failed");
+        if (!((a_74 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((a_74 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((da_75 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((da_75 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((b_76 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((b_76 <= rt(i16, 90)))) @panic("precondition failed");
+        if (!((db_77 >= rt(i16, -90)))) @panic("precondition failed");
+        if (!((db_77 <= rt(i16, 90)))) @panic("precondition failed");
     }
-    const ret_79: bool = blk17: { { const s1_80: i64 = m_zset_add_3(acc_76, d1_77); const s2_81: i64 = m_zset_add_3(s1_80, d2_78); const b1_82: i64 = m_zset_add_3(s2_81, m_zset_neg_4(d2_78)); const b0_83: i64 = m_zset_add_3(b1_82, m_zset_neg_4(d1_77)); break :blk17 (b0_83 == acc_76); } };
+    const ret_78: i16 = blk16: { break :blk16 ((da_75 * b_76) + ((a_74 + da_75) * db_77)); };
     if (comptime safe_mode) {
-        if (!(ret_79)) @panic("postcondition failed");
+        if (!((ret_78 == (((a_74 + da_75) * (b_76 + db_77)) - (a_74 * b_76))))) @panic("postcondition failed");
+        if (!((ret_78 == (((da_75 * b_76) + (a_74 * db_77)) + (da_75 * db_77))))) @panic("postcondition failed");
     }
-    return ret_79;
+    return ret_78;
 }
-fn m_distinct_weight_18(w_84: i64) i64 {
-    const ret_85: i64 = blk18: { if ((w_84 > rt(i64, 0))) { break :blk18 rt(i64, 1); } else { break :blk18 rt(i64, 0); } };
+fn m_thm_dbsp_timetravel_inverse_17(acc_79: i64, d1_80: i64, d2_81: i64) bool {
     if (comptime safe_mode) {
-        if (!(((ret_85 == rt(i64, 0)) or (ret_85 == rt(i64, 1))))) @panic("postcondition failed");
+        if (!((acc_79 >= rt(i64, -200000000)))) @panic("precondition failed");
+        if (!((acc_79 <= rt(i64, 200000000)))) @panic("precondition failed");
+        if (!((d1_80 >= rt(i64, -200000000)))) @panic("precondition failed");
+        if (!((d1_80 <= rt(i64, 200000000)))) @panic("precondition failed");
+        if (!((d2_81 >= rt(i64, -200000000)))) @panic("precondition failed");
+        if (!((d2_81 <= rt(i64, 200000000)))) @panic("precondition failed");
     }
-    return ret_85;
+    const ret_82: bool = blk17: { { const s1_83: i64 = m_zset_add_3(acc_79, d1_80); const s2_84: i64 = m_zset_add_3(s1_83, d2_81); const b1_85: i64 = m_zset_add_3(s2_84, m_zset_neg_4(d2_81)); const b0_86: i64 = m_zset_add_3(b1_85, m_zset_neg_4(d1_80)); break :blk17 (b0_86 == acc_79); } };
+    if (comptime safe_mode) {
+        if (!(ret_82)) @panic("postcondition failed");
+    }
+    return ret_82;
 }
-fn m_distinct_delta_19(prev_w_86: i64, delta_w_87: i64) i64 {
+fn m_distinct_weight_18(w_87: i64) i64 {
+    const ret_88: i64 = blk18: { if ((w_87 > rt(i64, 0))) { break :blk18 rt(i64, 1); } else { break :blk18 rt(i64, 0); } };
     if (comptime safe_mode) {
-        if (!((prev_w_86 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((prev_w_86 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((delta_w_87 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((delta_w_87 <= rt(i64, 500000000)))) @panic("precondition failed");
-    }
-    const ret_88: i64 = blk19: { { const next_w_89: i64 = (prev_w_86 + delta_w_87); if (((prev_w_86 <= rt(i64, 0)) and (next_w_89 > rt(i64, 0)))) { break :blk19 rt(i64, 1); } else { if (((prev_w_86 > rt(i64, 0)) and (next_w_89 <= rt(i64, 0)))) { break :blk19 rt(i64, -1); } else { break :blk19 rt(i64, 0); } } } };
-    if (comptime safe_mode) {
-        if (!(((ret_88 >= rt(i64, -1)) and (ret_88 <= rt(i64, 1))))) @panic("postcondition failed");
-        if (!(((m_distinct_weight_18(prev_w_86) + ret_88) == m_distinct_weight_18((prev_w_86 + delta_w_87))))) @panic("postcondition failed");
+        if (!(((ret_88 == rt(i64, 0)) or (ret_88 == rt(i64, 1))))) @panic("postcondition failed");
     }
     return ret_88;
 }
-fn m_threshold_weight_20(w_90: i64, thresh_91: i64) i64 {
-    const ret_92: i64 = blk20: { if ((w_90 >= thresh_91)) { break :blk20 rt(i64, 1); } else { break :blk20 rt(i64, 0); } };
+fn m_distinct_delta_19(prev_w_89: i64, delta_w_90: i64) i64 {
     if (comptime safe_mode) {
-        if (!(((ret_92 == rt(i64, 0)) or (ret_92 == rt(i64, 1))))) @panic("postcondition failed");
+        if (!((prev_w_89 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((prev_w_89 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((delta_w_90 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((delta_w_90 <= rt(i64, 500000000)))) @panic("precondition failed");
     }
-    return ret_92;
+    const ret_91: i64 = blk19: { { const next_w_92: i64 = (prev_w_89 + delta_w_90); if (((prev_w_89 <= rt(i64, 0)) and (next_w_92 > rt(i64, 0)))) { break :blk19 rt(i64, 1); } else { if (((prev_w_89 > rt(i64, 0)) and (next_w_92 <= rt(i64, 0)))) { break :blk19 rt(i64, -1); } else { break :blk19 rt(i64, 0); } } } };
+    if (comptime safe_mode) {
+        if (!(((ret_91 >= rt(i64, -1)) and (ret_91 <= rt(i64, 1))))) @panic("postcondition failed");
+        if (!(((m_distinct_weight_18(prev_w_89) + ret_91) == m_distinct_weight_18((prev_w_89 + delta_w_90))))) @panic("postcondition failed");
+    }
+    return ret_91;
 }
-fn m_threshold_delta_21(prev_w_93: i64, delta_w_94: i64, thresh_95: i64) i64 {
+fn m_threshold_weight_20(w_93: i64, thresh_94: i64) i64 {
+    const ret_95: i64 = blk20: { if ((w_93 >= thresh_94)) { break :blk20 rt(i64, 1); } else { break :blk20 rt(i64, 0); } };
     if (comptime safe_mode) {
-        if (!((prev_w_93 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((prev_w_93 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((delta_w_94 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((delta_w_94 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((thresh_95 >= rt(i64, -1000000000)))) @panic("precondition failed");
-        if (!((thresh_95 <= rt(i64, 1000000000)))) @panic("precondition failed");
+        if (!(((ret_95 == rt(i64, 0)) or (ret_95 == rt(i64, 1))))) @panic("postcondition failed");
     }
-    const ret_96: i64 = blk21: { { const next_w_97: i64 = (prev_w_93 + delta_w_94); if (((prev_w_93 < thresh_95) and (next_w_97 >= thresh_95))) { break :blk21 rt(i64, 1); } else { if (((prev_w_93 >= thresh_95) and (next_w_97 < thresh_95))) { break :blk21 rt(i64, -1); } else { break :blk21 rt(i64, 0); } } } };
-    if (comptime safe_mode) {
-        if (!(((ret_96 >= rt(i64, -1)) and (ret_96 <= rt(i64, 1))))) @panic("postcondition failed");
-        if (!(((m_threshold_weight_20(prev_w_93, thresh_95) + ret_96) == m_threshold_weight_20((prev_w_93 + delta_w_94), thresh_95)))) @panic("postcondition failed");
-    }
-    return ret_96;
+    return ret_95;
 }
-fn m_tms_support_delta_22(prev_support_98: i64, delta_support_99: i64) i64 {
+fn m_threshold_delta_21(prev_w_96: i64, delta_w_97: i64, thresh_98: i64) i64 {
     if (comptime safe_mode) {
-        if (!((prev_support_98 >= rt(i64, 0)))) @panic("precondition failed");
-        if (!((prev_support_98 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!((delta_support_99 >= rt(i64, -500000000)))) @panic("precondition failed");
-        if (!((delta_support_99 <= rt(i64, 500000000)))) @panic("precondition failed");
-        if (!(((prev_support_98 + delta_support_99) >= rt(i64, 0)))) @panic("precondition failed");
+        if (!((prev_w_96 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((prev_w_96 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((delta_w_97 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((delta_w_97 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((thresh_98 >= rt(i64, -1000000000)))) @panic("precondition failed");
+        if (!((thresh_98 <= rt(i64, 1000000000)))) @panic("precondition failed");
     }
-    const ret_100: i64 = blk22: { break :blk22 m_distinct_delta_19(prev_support_98, delta_support_99); };
+    const ret_99: i64 = blk21: { { const next_w_100: i64 = (prev_w_96 + delta_w_97); if (((prev_w_96 < thresh_98) and (next_w_100 >= thresh_98))) { break :blk21 rt(i64, 1); } else { if (((prev_w_96 >= thresh_98) and (next_w_100 < thresh_98))) { break :blk21 rt(i64, -1); } else { break :blk21 rt(i64, 0); } } } };
     if (comptime safe_mode) {
-        if (!(((ret_100 >= rt(i64, -1)) and (ret_100 <= rt(i64, 1))))) @panic("postcondition failed");
-        if (!(((m_distinct_weight_18(prev_support_98) + ret_100) == m_distinct_weight_18((prev_support_98 + delta_support_99))))) @panic("postcondition failed");
-        if (!((if (((prev_support_98 > rt(i64, 0)) and ((prev_support_98 + delta_support_99) == rt(i64, 0)))) (ret_100 == rt(i64, -1)) else rt(bool, true)))) @panic("postcondition failed");
-        if (!((if (((prev_support_98 > rt(i64, 0)) and ((prev_support_98 + delta_support_99) > rt(i64, 0)))) (ret_100 == rt(i64, 0)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!(((ret_99 >= rt(i64, -1)) and (ret_99 <= rt(i64, 1))))) @panic("postcondition failed");
+        if (!(((m_threshold_weight_20(prev_w_96, thresh_98) + ret_99) == m_threshold_weight_20((prev_w_96 + delta_w_97), thresh_98)))) @panic("postcondition failed");
     }
-    return ret_100;
+    return ret_99;
 }
-fn m_window_init_23(cap_101: u32) WindowRingState {
+fn m_tms_support_delta_22(prev_support_101: i64, delta_support_102: i64) i64 {
     if (comptime safe_mode) {
-        if (!((cap_101 > rt(u32, 0)))) @panic("precondition failed");
-        if (!((cap_101 <= rt(u32, 65536)))) @panic("precondition failed");
+        if (!((prev_support_101 >= rt(i64, 0)))) @panic("precondition failed");
+        if (!((prev_support_101 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!((delta_support_102 >= rt(i64, -500000000)))) @panic("precondition failed");
+        if (!((delta_support_102 <= rt(i64, 500000000)))) @panic("precondition failed");
+        if (!(((prev_support_101 + delta_support_102) >= rt(i64, 0)))) @panic("precondition failed");
     }
-    const ret_102: WindowRingState = blk23: { break :blk23 check_WindowRingState(WindowRingState{ .cap = cap_101, .head = rt(u32, 0), .count = rt(u32, 0), .total_pushed = rt(u64, 0), .total_evicted = rt(u64, 0) }); };
+    const ret_103: i64 = blk22: { break :blk22 m_distinct_delta_19(prev_support_101, delta_support_102); };
     if (comptime safe_mode) {
-        if (!(((ret_102).count == rt(u32, 0)))) @panic("postcondition failed");
-        if (!(((ret_102).cap == cap_101))) @panic("postcondition failed");
+        if (!(((ret_103 >= rt(i64, -1)) and (ret_103 <= rt(i64, 1))))) @panic("postcondition failed");
+        if (!(((m_distinct_weight_18(prev_support_101) + ret_103) == m_distinct_weight_18((prev_support_101 + delta_support_102))))) @panic("postcondition failed");
+        if (!((if (((prev_support_101 > rt(i64, 0)) and ((prev_support_101 + delta_support_102) == rt(i64, 0)))) (ret_103 == rt(i64, -1)) else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if (((prev_support_101 > rt(i64, 0)) and ((prev_support_101 + delta_support_102) > rt(i64, 0)))) (ret_103 == rt(i64, 0)) else rt(bool, true)))) @panic("postcondition failed");
     }
-    return ret_102;
+    return ret_103;
 }
-fn m_window_write_slot_24(st_103: *const WindowRingState) u32 {
-    const ret_104: u32 = blk24: { if (((st_103.*).count == (st_103.*).cap)) { break :blk24 (st_103.*).head; } else { { const sum_105: u64 = (@as(u64, @intCast((st_103.*).head)) + @as(u64, @intCast((st_103.*).count))); const cap64_106: u64 = @as(u64, @intCast((st_103.*).cap)); break :blk24 @as(u32, @intCast((if ((sum_105 >= cap64_106)) (sum_105 - cap64_106) else sum_105))); } } };
+fn m_thermal_hysteresis_step_23(was_hot_104: bool, temp_dc_105: i64, psi_ms_106: i64, cool_elapsed_ns_107: u64) bool {
+    const ret_108: bool = blk23: { if (((temp_dc_105 >= rt(i64, 720)) or (psi_ms_106 > rt(i64, 10)))) { break :blk23 rt(bool, true); } else { if (was_hot_104) { break :blk23 !((temp_dc_105 < rt(i64, 650)) and ((psi_ms_106 < rt(i64, 2)) and (cool_elapsed_ns_107 >= rt(u64, 15000000000)))); } else { break :blk23 rt(bool, false); } } };
     if (comptime safe_mode) {
-        if (!((ret_104 < (st_103.*).cap))) @panic("postcondition failed");
-    }
-    return ret_104;
-}
-fn m_window_push_step_25(st_107: *WindowRingState) bool {
-    if (comptime safe_mode) {
-        if (!(((st_107.*).total_pushed < rt(u64, 1000000000000)))) @panic("precondition failed");
-    }
-    const old_st_109: WindowRingState = if (comptime safe_mode) st_107.* else undefined; _ = &old_st_109;
-    defer { if (comptime safe_mode) { mdeep(st_107); } }
-    const ret_108: bool = blk25: { if (((st_107.*).count == (st_107.*).cap)) { { const next_head_110: u32 = (if ((((st_107.*).head + rt(u32, 1)) == (st_107.*).cap)) rt(u32, 0) else ((st_107.*).head + rt(u32, 1))); { const vblk26: u32 = next_head_110; st_107.*.head = vblk26; } { const vblk27: u64 = ((st_107.*).total_pushed + rt(u64, 1)); st_107.*.total_pushed = vblk27; } { const vblk28: u64 = ((st_107.*).total_evicted + rt(u64, 1)); st_107.*.total_evicted = vblk28; } break :blk25 rt(bool, true); } } else { { const vblk29: u32 = ((st_107.*).count + rt(u32, 1)); st_107.*.count = vblk29; } { const vblk30: u64 = ((st_107.*).total_pushed + rt(u64, 1)); st_107.*.total_pushed = vblk30; } break :blk25 rt(bool, false); } };
-    if (comptime safe_mode) {
-        if (!(((st_107.*).count <= (st_107.*).cap))) @panic("postcondition failed");
-        if (!(((st_107.*).cap == (old_st_109).cap))) @panic("postcondition failed");
-        if (!(((st_107.*).total_pushed == ((old_st_109).total_pushed + rt(u64, 1))))) @panic("postcondition failed");
-        if (!((ret_108 == ((old_st_109).count == (old_st_109).cap)))) @panic("postcondition failed");
-        if (!(((st_107.*).total_pushed == (@as(u64, @intCast((st_107.*).count)) + (st_107.*).total_evicted)))) @panic("postcondition failed");
+        if (!((if (((temp_dc_105 >= rt(i64, 720)) or (psi_ms_106 > rt(i64, 10)))) ret_108 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((was_hot_104 and !((temp_dc_105 < rt(i64, 650)) and ((psi_ms_106 < rt(i64, 2)) and (cool_elapsed_ns_107 >= rt(u64, 15000000000)))))) ret_108 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((was_hot_104 and ((temp_dc_105 < rt(i64, 650)) and ((psi_ms_106 < rt(i64, 2)) and (cool_elapsed_ns_107 >= rt(u64, 15000000000)))))) !ret_108 else rt(bool, true)))) @panic("postcondition failed");
+        if (!((if ((!was_hot_104 and ((temp_dc_105 < rt(i64, 720)) and (psi_ms_106 <= rt(i64, 10))))) !ret_108 else rt(bool, true)))) @panic("postcondition failed");
     }
     return ret_108;
 }
-fn m_window_mem_bytes_26(st_111: *const WindowRingState) u64 {
-    const ret_112: u64 = blk31: { break :blk31 (@as(u64, @intCast((st_111.*).count)) * rt(u64, 48)); };
+fn m_window_init_24(cap_109: u32) WindowRingState {
     if (comptime safe_mode) {
-        if (!((ret_112 <= (@as(u64, @intCast((st_111.*).cap)) * rt(u64, 48))))) @panic("postcondition failed");
-        if (!((ret_112 <= (@as(u64, @intCast(rt(u32, 65536))) * rt(u64, 48))))) @panic("postcondition failed");
+        if (!((cap_109 > rt(u32, 0)))) @panic("precondition failed");
+        if (!((cap_109 <= rt(u32, 262144)))) @panic("precondition failed");
+    }
+    const ret_110: WindowRingState = blk24: { break :blk24 check_WindowRingState(WindowRingState{ .cap = cap_109, .head = rt(u32, 0), .count = rt(u32, 0), .total_pushed = rt(u64, 0), .total_evicted = rt(u64, 0) }); };
+    if (comptime safe_mode) {
+        if (!(((ret_110).count == rt(u32, 0)))) @panic("postcondition failed");
+        if (!(((ret_110).cap == cap_109))) @panic("postcondition failed");
+    }
+    return ret_110;
+}
+fn m_window_write_slot_25(st_111: *const WindowRingState) u32 {
+    const ret_112: u32 = blk25: { if (((st_111.*).count == (st_111.*).cap)) { break :blk25 (st_111.*).head; } else { { const sum_113: u64 = (@as(u64, @intCast((st_111.*).head)) + @as(u64, @intCast((st_111.*).count))); const cap64_114: u64 = @as(u64, @intCast((st_111.*).cap)); break :blk25 @as(u32, @intCast((if ((sum_113 >= cap64_114)) (sum_113 - cap64_114) else sum_113))); } } };
+    if (comptime safe_mode) {
+        if (!((ret_112 < (st_111.*).cap))) @panic("postcondition failed");
     }
     return ret_112;
+}
+fn m_window_push_step_26(st_115: *WindowRingState) bool {
+    if (comptime safe_mode) {
+        if (!(((st_115.*).total_pushed < rt(u64, 1000000000000)))) @panic("precondition failed");
+    }
+    const old_st_117: WindowRingState = if (comptime safe_mode) st_115.* else undefined; _ = &old_st_117;
+    defer { if (comptime safe_mode) { mdeep(st_115); } }
+    const ret_116: bool = blk26: { if (((st_115.*).count == (st_115.*).cap)) { { const next_head_118: u32 = (if ((((st_115.*).head + rt(u32, 1)) == (st_115.*).cap)) rt(u32, 0) else ((st_115.*).head + rt(u32, 1))); { const vblk27: u32 = next_head_118; st_115.*.head = vblk27; } { const vblk28: u64 = ((st_115.*).total_pushed + rt(u64, 1)); st_115.*.total_pushed = vblk28; } { const vblk29: u64 = ((st_115.*).total_evicted + rt(u64, 1)); st_115.*.total_evicted = vblk29; } break :blk26 rt(bool, true); } } else { { const vblk30: u32 = ((st_115.*).count + rt(u32, 1)); st_115.*.count = vblk30; } { const vblk31: u64 = ((st_115.*).total_pushed + rt(u64, 1)); st_115.*.total_pushed = vblk31; } break :blk26 rt(bool, false); } };
+    if (comptime safe_mode) {
+        if (!(((st_115.*).count <= (st_115.*).cap))) @panic("postcondition failed");
+        if (!(((st_115.*).cap == (old_st_117).cap))) @panic("postcondition failed");
+        if (!(((st_115.*).total_pushed == ((old_st_117).total_pushed + rt(u64, 1))))) @panic("postcondition failed");
+        if (!((ret_116 == ((old_st_117).count == (old_st_117).cap)))) @panic("postcondition failed");
+        if (!(((st_115.*).total_pushed == (@as(u64, @intCast((st_115.*).count)) + (st_115.*).total_evicted)))) @panic("postcondition failed");
+    }
+    return ret_116;
+}
+fn m_window_mem_bytes_27(st_119: *const WindowRingState) u64 {
+    const ret_120: u64 = blk32: { break :blk32 (@as(u64, @intCast((st_119.*).count)) * rt(u64, 48)); };
+    if (comptime safe_mode) {
+        if (!((ret_120 <= (@as(u64, @intCast((st_119.*).cap)) * rt(u64, 48))))) @panic("postcondition failed");
+        if (!((ret_120 <= (@as(u64, @intCast(rt(u32, 262144))) * rt(u64, 48))))) @panic("postcondition failed");
+    }
+    return ret_120;
+}
+fn m_window_sample_bytes_28(st_121: *const WindowRingState) u64 {
+    const ret_122: u64 = blk33: { break :blk33 (@as(u64, @intCast((st_121.*).count)) * rt(u64, 24)); };
+    if (comptime safe_mode) {
+        if (!((ret_122 <= (@as(u64, @intCast((st_121.*).cap)) * rt(u64, 24))))) @panic("postcondition failed");
+        if (!((ret_122 <= (@as(u64, @intCast(rt(u32, 262144))) * rt(u64, 24))))) @panic("postcondition failed");
+    }
+    return ret_122;
+}
+fn m_window_undo_bytes_29(st_123: *const WindowRingState) u64 {
+    const ret_124: u64 = blk34: { break :blk34 (@as(u64, @intCast((st_123.*).count)) * rt(u64, 20)); };
+    if (comptime safe_mode) {
+        if (!((ret_124 <= (@as(u64, @intCast((st_123.*).cap)) * rt(u64, 20))))) @panic("postcondition failed");
+        if (!((ret_124 <= (@as(u64, @intCast(rt(u32, 262144))) * rt(u64, 20))))) @panic("postcondition failed");
+    }
+    return ret_124;
 }
 pub const zset_clamp = m_zset_clamp_1;
 pub const zset_add_sat = m_zset_add_sat_2;
@@ -415,7 +448,10 @@ pub const distinct_delta = m_distinct_delta_19;
 pub const threshold_weight = m_threshold_weight_20;
 pub const threshold_delta = m_threshold_delta_21;
 pub const tms_support_delta = m_tms_support_delta_22;
-pub const window_init = m_window_init_23;
-pub const window_write_slot = m_window_write_slot_24;
-pub const window_push_step = m_window_push_step_25;
-pub const window_mem_bytes = m_window_mem_bytes_26;
+pub const thermal_hysteresis_step = m_thermal_hysteresis_step_23;
+pub const window_init = m_window_init_24;
+pub const window_write_slot = m_window_write_slot_25;
+pub const window_push_step = m_window_push_step_26;
+pub const window_mem_bytes = m_window_mem_bytes_27;
+pub const window_sample_bytes = m_window_sample_bytes_28;
+pub const window_undo_bytes = m_window_undo_bytes_29;

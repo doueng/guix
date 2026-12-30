@@ -31,9 +31,13 @@
                    vec)
         tables (->> nodes (filter #(= :table (:tag %))) vec)
         rows   (->> nodes (filter #(= :tr (:tag %))) vec)
-        cells  (->> nodes (filter #(#{:th :td} (:tag %))) vec)]
+        cells  (->> nodes (filter #(#{:th :td} (:tag %))) vec)
+        trusted-ok? (every? #(= :untrusted-web (:trust %)) nodes)]
     {:title (:title doc)
      :dom-rev (:dom-rev doc)
+     :dom-nodes-total (get-in doc [:stats :dom-nodes])
+     :exported-nodes (count nodes)
+     :all-untrusted-tagged? trusted-ok?
      :heading-count (count headings)
      :link-count (count links)
      :table-count (count tables)
@@ -61,15 +65,19 @@
                               (- (now-ns) s)))
                           (range 50))
         med (fn [xs] (nth (sort xs) (quot (count xs) 2)))]
-    (println (format "EDN DOM Query: %s (%d bytes)" path (count raw)))
+    (println (format "EDN DOM Query: %s (%d bytes, %d exported nodes / %d total DOM nodes, all-tainted=%s)"
+                     path (count raw) (:exported-nodes res) (:dom-nodes-total res) (:all-untrusted-tagged? res)))
     (println (format "  title=\"%s\" dom-rev=%s" (:title res) (:dom-rev res)))
     (println (format "  extracted: %d headings, %d clickable links, %d tables (%d rows, %d cells)"
                      (:heading-count res) (:link-count res)
                      (:table-count res) (:row-count res) (:cell-count res)))
-    (println (format "  cold edn-read: %.2f ms | warm median edn-read: %.2f ms | warm query-only: %.1f us"
+    (println (format "  cold edn-read: %.2f ms | warm median edn-read: %.2f ms | warm query-only (over exported vec): %.1f us"
                      (/ (- t1 t0) 1e6)
                      (/ (med parse-times) 1e6)
                      (/ (med query-times) 1e3)))
+    (when-not (:all-untrusted-tagged? res)
+      (binding [*out* *err*] (println "FAIL: missing :trust :untrusted-web tag on exported node!"))
+      (System/exit 1))
     (println "  sample headings (zero-screenshot hit-boxes):")
     (doseq [h (:sample-headings res)]
       (println (format "    %-3s @ (%.1f, %.1f, %.1fx%.1f) \"%s\""

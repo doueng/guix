@@ -1,40 +1,36 @@
 // STRÖM (Project 4) — Quint Formal Model of Bitemporal Keyframe, Retraction,
-// Privacy Tombstone & Time-Travel Scrub Consistency.
+// Post-Tombstone Assert Filtering & Time-Travel Scrub Consistency.
 //
-// Models virke.facts OpKind semantics:
-//   - "assert"    : sets (entity, attr) -> val (+1 delta, and -1 delta on previous val)
-//   - "retract"   : retracts (entity, attr) (-1 delta on previous val; reversible by backward scrub)
-//   - "keyframe"  : full state checkpoint at current tx for O(1) bounded jump + forward replay
+// Models virke.facts OpKind semantics (aligned with format.zig:51-52 & rollup.zig:98):
+//   - "assert"    : sets (entity, attr) -> val (+1 delta, -1 delta on previous val).
+//                   Post-tombstone asserts are ALLOWED as inputs (modeling a producer
+//                   that keeps emitting after `facts forget`), and the engine MUST drop them!
+//   - "retract"   : retracts (entity, attr) (reversible by backward scrub for live entities).
+//   - "keyframe"  : value-carrying state checkpoint (format.zig:51-52; treated like assert
+//                   in rollup.zig:98) that ALSO records an engine snapshot for O(1) jump replay.
 //   - "tombstone" : physical privacy erasure (`facts forget`) of an entity across ALL history
-//                   including keyframes and scrub views (monotonic erasure; never resurrects!)
+//                   including keyframes and scrub views (monotonic erasure; never resurrects!).
 //
-// Key invariants verified via randomized trace simulation (`quint run`):
-//   1. invLiveMatchesOracle      : incremental DBSP tip state == reference bitemporal oracle at tip
-//   2. invScrubMatchesOracle     : time-travel scrub view == reference oracle at cursor after ANY
-//                                  sequence of forward, backward (inverse-delta), and keyframe jumps
-//   3. invRoundTripEquivalence   : scrubbing backward then returning to tip yields exact liveState
-//   4. invTombstoneNeverResurrects: no tombstoned entity ever exists in liveState, scrubState, or keyframes
-//   5. invKeyframeSound          : every stored keyframe snapshot equals oracle state at its tx
+// Verification modes:
+//   - `quint verify` (Apalache bounded symbolic SMT checking up to --max-steps=K)
+//   - `quint run`    (randomized trace simulation — NOT exhaustive proof!)
+//   - Coverage witness `invWitnessNeverReached` MUST be violated under `quint run` to prove
+//     traces genuinely exercise tombstones + post-tombstone asserts + backward scrub.
 
-module strom_timetravel {
-  // Finite domain for dense state-space exploration; cap tombstones at 2 entities
-  // so every trace exercises rich assert/retract/keyframe/scrub over live state
-  // simultaneously with irreversible privacy tombstones.
-  pure val ENTITIES: Set[int] = Set(1, 2, 3, 4, 5)
-  pure val ATTRS: Set[int] = Set(10, 20)
-  pure val VALS: Set[int] = Set(100, 200, 300)
-  pure val MAX_TX: int = 24
+module strom_timetravel_base {
+  const ENTITIES: Set[int]
+  const ATTRS: Set[int]
+  const VALS: Set[int]
+  const MAX_TX: int
 
   type Key = (int, int) // (entity, attr)
 
-  // Stored log record also captures previous value (prevVal = 0 means absent)
-  // so O(1) inverse-delta backward scrub is well-defined for assert/retract.
   type LogEntry = {
     tx: int,
     op: str,       // "assert" | "retract" | "keyframe" | "tombstone"
     entity: int,
     attr: int,
-    v: int,        // new value (0 for retract/keyframe/tombstone)
+    v: int,        // new value (0 for retract/tombstone)
     prevVal: int   // value of (entity, attr) immediately before this tx (0 if absent)
   }
 
@@ -45,32 +41,30 @@ module strom_timetravel {
   var cursor: int
   var scrubState: Key -> int
   var scrubbedBackOnce: bool
+  var postTombstoneAsserts: int
 
-  // Remove a key from a map (if present)
   pure def mapRemove(m: Key -> int, k: Key): Key -> int =
     m.keys().exclude(Set(k)).mapBy(x => m.get(x))
 
-  // Remove all keys belonging to an entity from a map (privacy erasure)
   pure def scrubEntityFromMap(m: Key -> int, e: int): Key -> int =
     m.keys().filter(k => k._1 != e).mapBy(x => m.get(x))
 
-  // Apply one log entry forward to a materialized state (given current tombstoned set)
+  // Apply one log entry forward to a materialized state (given current tombstoned set).
+  // Both "assert" and value-carrying "keyframe" write (entity, attr) -> v unless tombstoned.
   pure def applyForward(st: Key -> int, entry: LogEntry, tombs: Set[int]): Key -> int =
     if (entry.op == "tombstone")
       scrubEntityFromMap(st, entry.entity)
-    else if (entry.op == "keyframe")
-      st
     else if (tombs.contains(entry.entity))
       scrubEntityFromMap(st, entry.entity)
-    else if (entry.op == "assert")
+    else if (entry.op == "assert" or entry.op == "keyframe")
       st.put((entry.entity, entry.attr), entry.v)
     else // "retract"
       mapRemove(st, (entry.entity, entry.attr))
 
-  // Apply the exact DBSP inverse delta of one log entry when scrubbing backward
+  // Apply the exact inverse delta of one log entry when scrubbing backward
   // from tx = entry.tx to tx = entry.tx - 1.
   pure def applyInverse(st: Key -> int, entry: LogEntry, tombs: Set[int]): Key -> int =
-    if (entry.op == "keyframe" or entry.op == "tombstone")
+    if (entry.op == "tombstone")
       st
     else if (tombs.contains(entry.entity))
       scrubEntityFromMap(st, entry.entity)
@@ -79,12 +73,17 @@ module strom_timetravel {
     else
       st.put((entry.entity, entry.attr), entry.prevVal)
 
-  // Ground-truth bitemporal reference oracle: replay prefix log[0..upto) from empty,
-  // enforcing global privacy tombstones (matching `facts forget` physical compaction).
+  // Constant-bound fold (Apalache-compatible): ground-truth bitemporal reference oracle
+  // replaying prefix log[0..upto) from empty with monotonic tombstones enforced.
   pure def oracleAt(entries: List[LogEntry], upto: int, tombs: Set[int]): Key -> int =
-    range(0, upto).foldl(Map(), (acc, i) => applyForward(acc, entries[i], tombs))
+    range(0, MAX_TX).foldl(Map(), (acc, i) =>
+      if (i < upto and i < entries.length())
+        applyForward(acc, entries[i], tombs)
+      else
+        acc
+    )
 
-  // Replay from a keyframe index `kfIdx` up to `target` (kfIdx <= target)
+  // Constant-bound replay from a keyframe index `kfIdx` up to `target` (kfIdx <= target)
   pure def replayFromKeyframe(
     kfState: Key -> int,
     entries: List[LogEntry],
@@ -92,7 +91,12 @@ module strom_timetravel {
     target: int,
     tombs: Set[int]
   ): Key -> int =
-    range(kfIdx, target).foldl(kfState, (acc, i) => applyForward(acc, entries[i], tombs))
+    range(0, MAX_TX).foldl(kfState, (acc, i) =>
+      if (i >= kfIdx and i < target and i < entries.length())
+        applyForward(acc, entries[i], tombs)
+      else
+        acc
+    )
 
   // Largest keyframe tx <= target (0 if none, since keyframe 0 is always empty Map())
   pure def bestKeyframeLe(kfs: int -> (Key -> int), target: int): int =
@@ -106,47 +110,46 @@ module strom_timetravel {
     cursor' = 0,
     scrubState' = Map(),
     scrubbedBackOnce' = false,
+    postTombstoneAsserts' = 0,
   }
 
-  // Ingest an OpKind.assert (only for non-tombstoned entities, matching factd privacy check)
+  // Ingest an OpKind.assert. Post-tombstone asserts ARE ALLOWED as producer inputs;
+  // the engine must actively drop them while still logging the event for scrub replay.
   action stepAssert = {
     nondet e = oneOf(ENTITIES)
     nondet a = oneOf(ATTRS)
     nondet v = oneOf(VALS)
     val k = (e, a)
-    val pv = if (liveState.keys().contains(k)) liveState.get(k) else 0
+    val isTomb = tombstoned.contains(e)
+    val pv = if (not(isTomb) and liveState.keys().contains(k)) liveState.get(k) else 0
     val nextTx = log.length() + 1
     val entry = { tx: nextTx, op: "assert", entity: e, attr: a, v: v, prevVal: pv }
-    val nextLive = liveState.put(k, v)
+    val nextLive = if (isTomb) liveState else liveState.put(k, v)
     all {
       log.length() < MAX_TX,
-      tombstoned.size() < 2,
-      not(tombstoned.contains(e)),
       log' = log.append(entry),
       tombstoned' = tombstoned,
       liveState' = nextLive,
       keyframes' = keyframes,
-      // If scrub cursor was tracking live tip, advance with tip; else stay pinned at historical cursor
       cursor' = if (cursor == log.length()) nextTx else cursor,
       scrubState' = if (cursor == log.length()) nextLive else scrubState,
       scrubbedBackOnce' = scrubbedBackOnce,
+      postTombstoneAsserts' = if (isTomb) postTombstoneAsserts + 1 else postTombstoneAsserts,
     }
   }
 
-  // Ingest an OpKind.retract (reversible temporal deletion)
+  // Ingest an OpKind.retract (reversible temporal deletion for live entities; no-op for tombstoned)
   action stepRetract = {
     nondet e = oneOf(ENTITIES)
     nondet a = oneOf(ATTRS)
     val k = (e, a)
-    val pv = if (liveState.keys().contains(k)) liveState.get(k) else 0
+    val isTomb = tombstoned.contains(e)
+    val pv = if (not(isTomb) and liveState.keys().contains(k)) liveState.get(k) else 0
     val nextTx = log.length() + 1
     val entry = { tx: nextTx, op: "retract", entity: e, attr: a, v: 0, prevVal: pv }
-    val nextLive = mapRemove(liveState, k)
+    val nextLive = if (isTomb) liveState else mapRemove(liveState, k)
     all {
       log.length() < MAX_TX,
-      tombstoned.size() < 2,
-      not(tombstoned.contains(e)),
-      liveState.keys().contains(k),
       log' = log.append(entry),
       tombstoned' = tombstoned,
       liveState' = nextLive,
@@ -154,22 +157,32 @@ module strom_timetravel {
       cursor' = if (cursor == log.length()) nextTx else cursor,
       scrubState' = if (cursor == log.length()) nextLive else scrubState,
       scrubbedBackOnce' = scrubbedBackOnce,
+      postTombstoneAsserts' = postTombstoneAsserts,
     }
   }
 
-  // Emit an OpKind.keyframe snapshot at current tip
+  // Emit a value-carrying OpKind.keyframe (matching format.zig:51-52 / rollup.zig:98)
+  // AND capture an engine snapshot at nextTx.
   action stepKeyframe = {
+    nondet e = oneOf(ENTITIES)
+    nondet a = oneOf(ATTRS)
+    nondet v = oneOf(VALS)
+    val k = (e, a)
+    val isTomb = tombstoned.contains(e)
+    val pv = if (not(isTomb) and liveState.keys().contains(k)) liveState.get(k) else 0
     val nextTx = log.length() + 1
-    val entry = { tx: nextTx, op: "keyframe", entity: 0, attr: 0, v: 0, prevVal: 0 }
+    val entry = { tx: nextTx, op: "keyframe", entity: e, attr: a, v: v, prevVal: pv }
+    val nextLive = if (isTomb) liveState else liveState.put(k, v)
     all {
       log.length() < MAX_TX,
       log' = log.append(entry),
       tombstoned' = tombstoned,
-      liveState' = liveState,
-      keyframes' = keyframes.put(nextTx, liveState),
+      liveState' = nextLive,
+      keyframes' = keyframes.put(nextTx, nextLive),
       cursor' = if (cursor == log.length()) nextTx else cursor,
-      scrubState' = scrubState,
+      scrubState' = if (cursor == log.length()) nextLive else scrubState,
       scrubbedBackOnce' = scrubbedBackOnce,
+      postTombstoneAsserts' = if (isTomb) postTombstoneAsserts + 1 else postTombstoneAsserts,
     }
   }
 
@@ -192,47 +205,55 @@ module strom_timetravel {
       cursor' = if (cursor == log.length()) nextTx else cursor,
       scrubState' = scrubEntityFromMap(scrubState, e),
       scrubbedBackOnce' = scrubbedBackOnce,
+      postTombstoneAsserts' = postTombstoneAsserts,
     }
   }
 
-  // Time-travel scrub 1 step backward using DBSP inverse delta (no full replay!)
+  // Time-travel scrub 1 step backward using inverse delta (no full replay)
   action scrubBackOne = {
-    val entry = log[cursor - 1]
     all {
       cursor > 0,
-      log' = log,
-      tombstoned' = tombstoned,
-      liveState' = liveState,
-      keyframes' = keyframes,
-      cursor' = cursor - 1,
-      scrubState' = applyInverse(scrubState, entry, tombstoned),
-      scrubbedBackOnce' = true,
+      val entry = log[cursor - 1]
+      all {
+        log' = log,
+        tombstoned' = tombstoned,
+        liveState' = liveState,
+        keyframes' = keyframes,
+        cursor' = cursor - 1,
+        scrubState' = applyInverse(scrubState, entry, tombstoned),
+        scrubbedBackOnce' = true,
+        postTombstoneAsserts' = postTombstoneAsserts,
+      }
     }
   }
 
-  // Time-travel scrub 1 step forward using forward DBSP delta
+  // Time-travel scrub 1 step forward using forward delta
   action scrubForwardOne = {
-    val entry = log[cursor]
     all {
       cursor < log.length(),
-      log' = log,
-      tombstoned' = tombstoned,
-      liveState' = liveState,
-      keyframes' = keyframes,
-      cursor' = cursor + 1,
-      scrubState' = applyForward(scrubState, entry, tombstoned),
-      scrubbedBackOnce' = scrubbedBackOnce,
+      val entry = log[cursor]
+      all {
+        log' = log,
+        tombstoned' = tombstoned,
+        liveState' = liveState,
+        keyframes' = keyframes,
+        cursor' = cursor + 1,
+        scrubState' = applyForward(scrubState, entry, tombstoned),
+        scrubbedBackOnce' = scrubbedBackOnce,
+        postTombstoneAsserts' = postTombstoneAsserts,
+      }
     }
   }
 
   // Random-access jump to any target timestamp using nearest keyframe <= target + forward deltas
   action scrubJumpKeyframe = {
-    nondet target = oneOf(range(0, log.length() + 1).foldl(Set(), (s, i) => s.union(Set(i))))
+    nondet target = oneOf(0.to(MAX_TX))
     val kfIdx = bestKeyframeLe(keyframes, target)
     val kfState = keyframes.get(kfIdx)
     val rebuilt = replayFromKeyframe(kfState, log, kfIdx, target, tombstoned)
     all {
       log.length() > 0,
+      target <= log.length(),
       log' = log,
       tombstoned' = tombstoned,
       liveState' = liveState,
@@ -240,6 +261,7 @@ module strom_timetravel {
       cursor' = target,
       scrubState' = rebuilt,
       scrubbedBackOnce' = (scrubbedBackOnce or (target < cursor)),
+      postTombstoneAsserts' = postTombstoneAsserts,
     }
   }
 
@@ -254,7 +276,7 @@ module strom_timetravel {
   }
 
   // ---------------------------------------------------------------------------
-  // Formal Safety & Consistency Invariants
+  // Safety & Consistency Invariants
   // ---------------------------------------------------------------------------
 
   val invCursorBounds: bool =
@@ -291,4 +313,34 @@ module strom_timetravel {
     invTombstoneNeverResurrects,
     invKeyframeSound,
   }
+
+  // Coverage witness (negated reachability property): MUST be VIOLATED under `quint run`
+  // to prove randomized simulation actually explores tombstones + post-tombstone asserts
+  // + backward scrubbing with cursor < log.length().
+  val invWitnessNeverReached: bool =
+    not(scrubbedBackOnce and tombstoned.size() > 0 and cursor < log.length() and postTombstoneAsserts > 0)
+}
+
+// Simulation instance (5 entities x 2 attrs x 3 vals, MAX_TX = 16) for `quint run`
+module strom_timetravel {
+  import strom_timetravel_base(
+    ENTITIES = Set(1, 2, 3, 4, 5),
+    ATTRS = Set(10, 20),
+    VALS = Set(100, 200, 300),
+    MAX_TX = 16
+  ).*
+}
+
+// Compact symbolic BMC instance (2 entities x 1 attr x 2 vals, MAX_TX = 4) for
+// exhaustive Apalache SMT bounded model checking (`quint verify --main=strom_timetravel_bmc`).
+// Exact same transitions & invariants as `strom_timetravel`, sized so SMT explores
+// all assert / retract / value-carrying keyframe / tombstone / post-tombstone assert /
+// backward-scrub / keyframe-jump interleavings up to depth 4 (all 7 transitions active).
+module strom_timetravel_bmc {
+  import strom_timetravel_base(
+    ENTITIES = Set(1, 2),
+    ATTRS = Set(10),
+    VALS = Set(100, 200),
+    MAX_TX = 4
+  ).*
 }

@@ -16,16 +16,16 @@ fn monoNs() u64 {
 }
 
 fn pxToFx(px: f32) i32 {
-    if (px <= 0.0) return 0;
+    if (!std.math.isFinite(px) or px <= 0.0) return 0;
     const scaled = px * FX;
-    if (scaled >= @as(f32, @floatFromInt(core.MAX_DIM))) return core.MAX_DIM;
+    if (!std.math.isFinite(scaled) or scaled >= @as(f32, @floatFromInt(core.MAX_DIM))) return core.MAX_DIM;
     return @intFromFloat(@round(scaled));
 }
 
 fn insetToFx(px: f32) i32 {
-    if (px <= 0.0) return 0;
+    if (!std.math.isFinite(px) or px <= 0.0) return 0;
     const scaled = px * FX;
-    if (scaled >= @as(f32, @floatFromInt(core.MAX_INSET))) return core.MAX_INSET;
+    if (!std.math.isFinite(scaled) or scaled >= @as(f32, @floatFromInt(core.MAX_INSET))) return core.MAX_INSET;
     return @intFromFloat(@round(scaled));
 }
 
@@ -150,6 +150,10 @@ const TagKind = enum(u8) {
     summary,
     svg,
     img,
+    form,
+    input,
+    button,
+    label,
     other,
 };
 
@@ -159,23 +163,24 @@ fn classifyTag(raw: []const u8) TagKind {
     for (raw, 0..) |c, idx| buf[idx] = std.ascii.toLower(c);
     const s = buf[0..raw.len];
     const map = std.StaticStringMap(TagKind).initComptime(.{
-        .{ "html", .html },     .{ "head", .head },         .{ "body", .body },
-        .{ "title", .title },   .{ "meta", .meta },         .{ "link", .link },
-        .{ "style", .style },   .{ "script", .script },     .{ "main", .main_el },
-        .{ "article", .article }, .{ "section", .section }, .{ "nav", .nav },
-        .{ "footer", .footer }, .{ "header", .header },     .{ "aside", .aside },
-        .{ "div", .div },       .{ "p", .p },               .{ "h1", .h1 },
-        .{ "h2", .h2 },         .{ "h3", .h3 },             .{ "h4", .h4 },
-        .{ "h5", .h5 },         .{ "h6", .h6 },             .{ "ul", .ul },
-        .{ "ol", .ol },         .{ "li", .li },             .{ "table", .table },
-        .{ "thead", .thead },   .{ "tbody", .tbody },       .{ "tfoot", .tfoot },
-        .{ "tr", .tr },         .{ "th", .th },             .{ "td", .td },
-        .{ "a", .a },           .{ "span", .span },         .{ "code", .code },
-        .{ "pre", .pre },       .{ "b", .b },               .{ "strong", .strong },
-        .{ "em", .em },         .{ "i", .i_el },            .{ "br", .br },
-        .{ "hr", .hr },         .{ "figure", .figure },     .{ "figcaption", .figcaption },
-        .{ "details", .details }, .{ "summary", .summary }, .{ "svg", .svg },
-        .{ "img", .img },
+        .{ "html", .html },       .{ "head", .head },         .{ "body", .body },
+        .{ "title", .title },     .{ "meta", .meta },         .{ "link", .link },
+        .{ "style", .style },     .{ "script", .script },     .{ "main", .main_el },
+        .{ "article", .article }, .{ "section", .section },   .{ "nav", .nav },
+        .{ "footer", .footer },   .{ "header", .header },     .{ "aside", .aside },
+        .{ "div", .div },         .{ "p", .p },               .{ "h1", .h1 },
+        .{ "h2", .h2 },           .{ "h3", .h3 },             .{ "h4", .h4 },
+        .{ "h5", .h5 },           .{ "h6", .h6 },             .{ "ul", .ul },
+        .{ "ol", .ol },           .{ "li", .li },             .{ "table", .table },
+        .{ "thead", .thead },     .{ "tbody", .tbody },       .{ "tfoot", .tfoot },
+        .{ "tr", .tr },           .{ "th", .th },             .{ "td", .td },
+        .{ "a", .a },             .{ "span", .span },         .{ "code", .code },
+        .{ "pre", .pre },         .{ "b", .b },               .{ "strong", .strong },
+        .{ "em", .em },           .{ "i", .i_el },            .{ "br", .br },
+        .{ "hr", .hr },           .{ "figure", .figure },     .{ "figcaption", .figcaption },
+        .{ "details", .details }, .{ "summary", .summary },   .{ "svg", .svg },
+        .{ "img", .img },         .{ "form", .form },         .{ "input", .input },
+        .{ "button", .button },   .{ "label", .label },
     });
     return map.get(s) orelse .other;
 }
@@ -203,6 +208,10 @@ const DomNode = struct {
     href: []const u8 = "",
     inline_style: []const u8 = "",
     aria_label: []const u8 = "",
+    input_type: []const u8 = "",
+    input_name: []const u8 = "",
+    input_value: []const u8 = "",
+    form_action: []const u8 = "",
     viewbox_h: f32 = 0.0,
     viewbox_w: f32 = 0.0,
     text: []const u8 = "",
@@ -365,6 +374,10 @@ fn parseHtml(alloc: std.mem.Allocator, html: []const u8) !DomTree {
                 var href_val: []const u8 = "";
                 var sty_val: []const u8 = "";
                 var aria_val: []const u8 = "";
+                var type_val: []const u8 = "";
+                var name_val: []const u8 = "";
+                var val_attr: []const u8 = "";
+                var action_val: []const u8 = "";
                 var vb_w: f32 = 0.0;
                 var vb_h: f32 = 0.0;
                 var attr_count: u16 = 0;
@@ -416,12 +429,26 @@ fn parseHtml(alloc: std.mem.Allocator, html: []const u8) !DomTree {
                             sty_val = a_val;
                         } else if (std.ascii.eqlIgnoreCase(a_name, "aria-label")) {
                             aria_val = a_val;
+                        } else if (std.ascii.eqlIgnoreCase(a_name, "type")) {
+                            type_val = a_val;
+                        } else if (std.ascii.eqlIgnoreCase(a_name, "name")) {
+                            name_val = a_val;
+                        } else if (std.ascii.eqlIgnoreCase(a_name, "value")) {
+                            val_attr = a_val;
+                        } else if (std.ascii.eqlIgnoreCase(a_name, "action")) {
+                            action_val = a_val;
                         } else if (std.ascii.eqlIgnoreCase(a_name, "viewBox")) {
                             var it = std.mem.tokenizeAny(u8, a_val, " ,");
                             _ = it.next();
                             _ = it.next();
-                            if (it.next()) |ws| vb_w = std.fmt.parseFloat(f32, ws) catch 0.0;
-                            if (it.next()) |hs| vb_h = std.fmt.parseFloat(f32, hs) catch 0.0;
+                            if (it.next()) |ws| {
+                                const wv = std.fmt.parseFloat(f32, ws) catch 0.0;
+                                if (std.math.isFinite(wv) and wv > 0.0) vb_w = wv;
+                            }
+                            if (it.next()) |hs| {
+                                const hv = std.fmt.parseFloat(f32, hs) catch 0.0;
+                                if (std.math.isFinite(hv) and hv > 0.0) vb_h = hv;
+                            }
                         }
                     }
                 }
@@ -461,6 +488,10 @@ fn parseHtml(alloc: std.mem.Allocator, html: []const u8) !DomTree {
                     .href = href_val,
                     .inline_style = sty_val,
                     .aria_label = aria_val,
+                    .input_type = type_val,
+                    .input_name = name_val,
+                    .input_value = val_attr,
+                    .form_action = action_val,
                     .viewbox_w = vb_w,
                     .viewbox_h = vb_h,
                     .attr_count = attr_count,
@@ -807,16 +838,22 @@ fn parseLengthPx(raw: []const u8, font_px: f32, root_font_px: f32) ?f32 {
     if (std.mem.eql(u8, t, "0")) return 0.0;
     if (std.mem.endsWith(u8, t, "rem")) {
         const v = std.fmt.parseFloat(f32, t[0 .. t.len - 3]) catch return null;
-        return v * root_font_px;
+        if (!std.math.isFinite(v)) return null;
+        const out = v * root_font_px;
+        return if (std.math.isFinite(out)) out else null;
     }
     if (std.mem.endsWith(u8, t, "em")) {
         const v = std.fmt.parseFloat(f32, t[0 .. t.len - 2]) catch return null;
-        return v * font_px;
+        if (!std.math.isFinite(v)) return null;
+        const out = v * font_px;
+        return if (std.math.isFinite(out)) out else null;
     }
     if (std.mem.endsWith(u8, t, "px")) {
-        return std.fmt.parseFloat(f32, t[0 .. t.len - 2]) catch return null;
+        const v = std.fmt.parseFloat(f32, t[0 .. t.len - 2]) catch return null;
+        return if (std.math.isFinite(v)) v else null;
     }
-    return std.fmt.parseFloat(f32, t) catch null;
+    const v = std.fmt.parseFloat(f32, t) catch return null;
+    return if (std.math.isFinite(v)) v else null;
 }
 
 fn applyFourSides(val: []const u8, font_px: f32, root_px: f32, top: *f32, right: *f32, bottom: *f32, left: *f32, auto_x: ?*bool) void {
@@ -899,12 +936,16 @@ fn applyDecl(st: *ComputedStyle, ss: *const Stylesheet, prop: []const u8, raw_va
         if (std.mem.eql(u8, val, "wrap") and st.display == .flex_row) st.display = .flex_row_wrap;
     } else if (std.mem.eql(u8, prop, "flex-grow")) {
         const g = std.fmt.parseFloat(f32, val) catch 0.0;
-        st.flex_grow = @intFromFloat(@min(1000.0, @max(0.0, g * 100.0)));
+        if (std.math.isFinite(g)) {
+            st.flex_grow = @intFromFloat(@min(1000.0, @max(0.0, g * 100.0)));
+        }
     } else if (std.mem.eql(u8, prop, "flex")) {
         var it = std.mem.tokenizeScalar(u8, val, ' ');
         if (it.next()) |g_tok| {
             const g = std.fmt.parseFloat(f32, g_tok) catch 0.0;
-            st.flex_grow = @intFromFloat(@min(1000.0, @max(0.0, g * 100.0)));
+            if (std.math.isFinite(g)) {
+                st.flex_grow = @intFromFloat(@min(1000.0, @max(0.0, g * 100.0)));
+            }
         }
         _ = it.next(); // shrink
         if (it.next()) |basis_tok| {
@@ -918,15 +959,15 @@ fn applyDecl(st: *ComputedStyle, ss: *const Stylesheet, prop: []const u8, raw_va
     } else if (std.mem.eql(u8, prop, "gap")) {
         if (parseLengthPx(val, st.font_size_px, root_font_px)) |px| st.gap_px = px;
     } else if (std.mem.eql(u8, prop, "font-size")) {
-        if (parseLengthPx(val, st.font_size_px, root_font_px)) |px| st.font_size_px = @max(8.0, px);
+        if (parseLengthPx(val, st.font_size_px, root_font_px)) |px| st.font_size_px = @min(256.0, @max(8.0, px));
     } else if (std.mem.eql(u8, prop, "line-height")) {
         if (std.fmt.parseFloat(f32, val)) |lh| {
-            st.line_height = @max(1.0, lh);
+            if (std.math.isFinite(lh)) st.line_height = @min(10.0, @max(1.0, lh));
         } else |_| {}
     } else if (std.mem.eql(u8, prop, "width")) {
         if (std.mem.endsWith(u8, val, "%")) {
             if (std.fmt.parseFloat(f32, val[0 .. val.len - 1])) |pct| {
-                st.width_pct = pct;
+                if (std.math.isFinite(pct) and pct >= 0.0) st.width_pct = @min(100.0, pct);
             } else |_| {}
         } else if (parseLengthPx(val, st.font_size_px, root_font_px)) |px| {
             st.width_px = px;
@@ -1034,12 +1075,24 @@ const MatchedRule = struct {
     spec_key: u64,
 };
 
-fn computeStyles(alloc: std.mem.Allocator, dom: *const DomTree, ss: *const Stylesheet) ![]ComputedStyle {
+const CascadeResult = struct {
+    styles: []ComputedStyle,
+    match_ns: u64,
+    apply_ns: u64,
+    selector_checks: u64,
+    element_nodes: u64,
+};
+
+fn computeStyles(alloc: std.mem.Allocator, dom: *const DomTree, ss: *const Stylesheet, profile_css: bool) !CascadeResult {
     const styles = try alloc.alloc(ComputedStyle, dom.nodes.items.len);
     var matches: std.ArrayListUnmanaged(MatchedRule) = .empty;
     try matches.ensureTotalCapacity(alloc, 32);
 
     const root_font_px: f32 = 15.0;
+    var match_ns: u64 = 0;
+    var apply_ns: u64 = 0;
+    var selector_checks: u64 = 0;
+    var element_nodes: u64 = 0;
 
     for (dom.nodes.items, 0..) |*nd, idx| {
         const nid: u32 = @intCast(idx);
@@ -1047,8 +1100,11 @@ fn computeStyles(alloc: std.mem.Allocator, dom: *const DomTree, ss: *const Style
         var st = defaultStyleForTag(nd.tag, pstyle);
 
         if (nd.tag != .text and nd.tag != .document) {
+            element_nodes += 1;
+            const tm0 = if (profile_css) monoNs() else 0;
             matches.items.len = 0;
             for (ss.rules.items, 0..) |rule, ridx| {
+                selector_checks += 1;
                 if (matchComplex(dom, nid, rule.sel)) {
                     const key: u64 = (@as(u64, rule.sel.spec_id) << 40) |
                         (@as(u64, rule.sel.spec_cls) << 28) |
@@ -1057,6 +1113,9 @@ fn computeStyles(alloc: std.mem.Allocator, dom: *const DomTree, ss: *const Style
                     try matches.append(alloc, .{ .rule_idx = @intCast(ridx), .spec_key = key });
                 }
             }
+            const tm1 = if (profile_css) monoNs() else 0;
+            if (profile_css) match_ns += tm1 - tm0;
+
             // Insertion sort matched rules by CSS specificity + source order
             var a: usize = 1;
             while (a < matches.items.len) : (a += 1) {
@@ -1087,15 +1146,35 @@ fn computeStyles(alloc: std.mem.Allocator, dom: *const DomTree, ss: *const Style
                     );
                 }
             }
+            if (profile_css) apply_ns += monoNs() - tm1;
         }
         styles[nid] = st;
     }
-    return styles;
+    return .{
+        .styles = styles,
+        .match_ns = match_ns,
+        .apply_ns = apply_ns,
+        .selector_checks = selector_checks,
+        .element_nodes = element_nodes,
+    };
 }
 
 // ============================================================================
 // 4. Layout Engine Calling Z3-Verified `css_box_core_malm.zig`
 // ============================================================================
+
+const MAX_LAYOUT_DEPTH: u32 = 128;
+const MAX_TABLE_COLS: usize = 16;
+
+const TableColSpec = struct {
+    pct: [MAX_TABLE_COLS]f32 = @splat(0.0),
+    px: [MAX_TABLE_COLS]f32 = @splat(-1.0),
+    active: bool = false,
+};
+
+fn isSecretInput(nd: *const DomNode) bool {
+    return nd.tag == .input and std.ascii.eqlIgnoreCase(nd.input_type, "password");
+}
 
 const LayoutState = struct {
     dom: *const DomTree,
@@ -1105,11 +1184,35 @@ const LayoutState = struct {
     malm_calls: u64 = 0,
     boxes_laid_out: u64 = 0,
     invariant_failures: u64 = 0,
-    dom_rev_hash: u64 = 0xcbf29ce484222325,
+    sha256: std.crypto.hash.sha2.Sha256 = std.crypto.hash.sha2.Sha256.init(.{}),
+    dom_rev_hex: [32]u8 = @splat('0'),
+    active_table_cols: TableColSpec = .{},
 
-    fn mixHash(self: *LayoutState, v: u64) void {
-        self.dom_rev_hash ^= v;
-        self.dom_rev_hash *%= 0x100000001b3;
+    fn hashU32(self: *LayoutState, v: u32) void {
+        var b: [4]u8 = undefined;
+        std.mem.writeInt(u32, &b, v, .little);
+        self.sha256.update(&b);
+    }
+
+    fn hashI32(self: *LayoutState, v: i32) void {
+        var b: [4]u8 = undefined;
+        std.mem.writeInt(i32, &b, v, .little);
+        self.sha256.update(&b);
+    }
+
+    fn hashSlice(self: *LayoutState, s: []const u8) void {
+        self.hashU32(@intCast(s.len));
+        self.sha256.update(s);
+    }
+
+    fn finalizeDomRev(self: *LayoutState) void {
+        var digest: [32]u8 = undefined;
+        self.sha256.final(&digest);
+        const hex = "0123456789abcdef";
+        for (0..16) |i| {
+            self.dom_rev_hex[i * 2] = hex[(digest[i] >> 4) & 0xF];
+            self.dom_rev_hex[i * 2 + 1] = hex[digest[i] & 0xF];
+        }
     }
 
     fn recordBox(self: *LayoutState, nid: u32, b: core.LayoutBox) void {
@@ -1117,25 +1220,47 @@ const LayoutState = struct {
         self.boxes[nid] = b;
         self.has_box[nid] = true;
         self.boxes_laid_out += 1;
-        self.mixHash(@as(u64, nid));
-        self.mixHash(@as(u64, @intCast(b.x)) ^ (@as(u64, @intCast(b.y)) << 20));
-        self.mixHash(@as(u64, @intCast(b.w)) ^ (@as(u64, @intCast(b.h)) << 20));
+
+        // Cryptographic SHA-256 dom-rev over DOM structure, attributes, text, AND geometry.
+        // Password inputs hash a fixed sentinel rather than raw secret value.
+        const nd = &self.dom.nodes.items[nid];
+        self.hashU32(nid);
+        self.hashU32(nd.parent);
+        self.hashSlice(nd.tag_name);
+        self.hashSlice(nd.id);
+        self.hashSlice(nd.class_attr);
+        self.hashSlice(nd.href);
+        self.hashSlice(nd.aria_label);
+        self.hashSlice(nd.form_action);
+        self.hashSlice(nd.input_type);
+        self.hashSlice(nd.input_name);
+        if (isSecretInput(nd)) {
+            self.hashSlice("<SECRET>");
+        } else {
+            self.hashSlice(nd.input_value);
+            self.hashSlice(nd.text);
+        }
+        self.hashI32(b.x);
+        self.hashI32(b.y);
+        self.hashI32(b.w);
+        self.hashI32(b.h);
     }
 
-    fn measureInlineTextChars(self: *const LayoutState, nid: u32) usize {
+    fn measureInlineTextChars(self: *const LayoutState, nid: u32, depth: u32) usize {
+        if (depth >= MAX_LAYOUT_DEPTH) return 0;
         const nd = &self.dom.nodes.items[nid];
         if (nd.tag == .text) return nd.text.len;
         if (self.styles[nid].display == .none) return 0;
         var total: usize = 0;
         var c = nd.first_child;
         while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
-            total += self.measureInlineTextChars(c);
+            total += self.measureInlineTextChars(c, depth + 1);
             if (total > 0) total += 1;
         }
         return total;
     }
 
-    fn estimateInlineHeightFx(self: *const LayoutState, nid: u32, avail_w_fx: i32) i32 {
+    fn estimateInlineHeightFx(self: *const LayoutState, nid: u32, avail_w_fx: i32, depth: u32) i32 {
         const st = self.styles[nid];
         const nd = &self.dom.nodes.items[nid];
         if (nd.tag == .svg) {
@@ -1145,7 +1270,7 @@ const LayoutState = struct {
             }
             return pxToFx(180.0);
         }
-        const chars = self.measureInlineTextChars(nid);
+        const chars = self.measureInlineTextChars(nid, depth);
         if (chars == 0) return pxToFx(st.font_size_px * st.line_height);
         const avg_char_px: f32 = st.font_size_px * (if (st.is_mono) @as(f32, 0.60) else @as(f32, 0.52));
         const avail_px = @max(st.font_size_px * 2.0, fxToPx(avail_w_fx));
@@ -1163,7 +1288,44 @@ const LayoutState = struct {
         return false;
     }
 
+    fn scanTableColumns(self: *const LayoutState, nid: u32, cols: *TableColSpec, depth: u32) void {
+        if (depth >= 8) return;
+        const nd = &self.dom.nodes.items[nid];
+        if (self.styles[nid].display == .table_row) {
+            var col_idx: usize = 0;
+            var c = nd.first_child;
+            while (c != NO_NODE and col_idx < MAX_TABLE_COLS) : (c = self.dom.nodes.items[c].next_sibling) {
+                const cst = self.styles[c];
+                if (cst.display == .none or self.dom.nodes.items[c].tag == .text) continue;
+                if (cst.width_pct > 0.0 and cols.pct[col_idx] <= 0.0) {
+                    cols.pct[col_idx] = cst.width_pct;
+                    cols.active = true;
+                } else if (cst.width_px >= 0.0 and cols.px[col_idx] < 0.0) {
+                    cols.px[col_idx] = cst.width_px;
+                    cols.active = true;
+                }
+                col_idx += 1;
+            }
+            return;
+        }
+        var c = nd.first_child;
+        while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
+            if (self.styles[c].display != .table) {
+                self.scanTableColumns(c, cols, depth + 1);
+            }
+        }
+    }
+
     fn layoutNode(self: *LayoutState, nid: u32, container: core.LayoutBox) core.LayoutBox {
+        return self.layoutNodeInner(nid, container, false, 0);
+    }
+
+    fn layoutNodeInner(self: *LayoutState, nid: u32, container: core.LayoutBox, width_pre_resolved: bool, depth: u32) core.LayoutBox {
+        if (depth >= MAX_LAYOUT_DEPTH) {
+            const zero = core.LayoutBox{ .x = container.x, .y = container.y, .w = 0, .h = 0 };
+            self.recordBox(nid, zero);
+            return zero;
+        }
         const st = self.styles[nid];
         if (st.display == .none) {
             const zero = core.LayoutBox{ .x = container.x, .y = container.y, .w = 0, .h = 0 };
@@ -1171,12 +1333,16 @@ const LayoutState = struct {
             return zero;
         }
 
-        // Resolve node outer width via Z3-verified clamp_size
+        // Resolve node outer width via Z3-verified clamp_size.
+        // FIX (C2): If parent flex/table row already resolved our width (including %),
+        // do NOT re-apply width_pct a second time!
         var target_w_fx = container.w;
-        if (st.width_px >= 0.0) {
-            target_w_fx = pxToFx(st.width_px);
-        } else if (st.width_pct > 0.0) {
-            target_w_fx = pxToFx(fxToPx(container.w) * (st.width_pct / 100.0));
+        if (!width_pre_resolved) {
+            if (st.width_px >= 0.0) {
+                target_w_fx = pxToFx(st.width_px);
+            } else if (st.width_pct > 0.0) {
+                target_w_fx = pxToFx(fxToPx(container.w) * (st.width_pct / 100.0));
+            }
         }
         const min_w_fx = pxToFx(st.min_width_px);
         const max_w_fx = if (st.max_width_px >= 0.0) pxToFx(st.max_width_px) else core.MAX_DIM;
@@ -1185,7 +1351,7 @@ const LayoutState = struct {
 
         // Horizontal centering for `margin: 0 auto` (e.g. body 1080px / main 920px)
         var box_x = container.x;
-        if (st.margin_auto_x and container.w > resolved_w) {
+        if (!width_pre_resolved and st.margin_auto_x and container.w > resolved_w) {
             box_x = @min(core.MAX_COORD, container.x + @divTrunc(container.w - resolved_w, 2));
         }
 
@@ -1202,22 +1368,31 @@ const LayoutState = struct {
         var used_h_fx: i32 = 0;
 
         // Dispatch by CSS container formatting context
-        if (st.display == .table_row) {
-            used_h_fx = self.layoutRowAsFlex(nid, content, 0, false);
+        if (st.display == .table) {
+            const prev_cols = self.active_table_cols;
+            var new_cols = TableColSpec{};
+            self.scanTableColumns(nid, &new_cols, 0);
+            self.active_table_cols = new_cols;
+            used_h_fx = self.layoutBlockChildren(nid, content, depth + 1);
+            self.active_table_cols = prev_cols;
+        } else if (st.display == .table_row) {
+            used_h_fx = self.layoutRowAsFlex(nid, content, 0, false, true, depth + 1);
         } else if (st.display == .flex_row or st.display == .flex_row_wrap) {
-            used_h_fx = self.layoutRowAsFlex(nid, content, insetToFx(st.gap_px), st.display == .flex_row_wrap);
+            used_h_fx = self.layoutRowAsFlex(nid, content, insetToFx(st.gap_px), st.display == .flex_row_wrap, false, depth + 1);
+        } else if (st.display == .flex_col) {
+            used_h_fx = self.layoutFlexColChildren(nid, content, insetToFx(st.gap_px), depth + 1);
         } else if (st.display == .grid_cols and st.grid_cols > 1) {
-            used_h_fx = self.layoutRowAsFlex(nid, content, insetToFx(st.gap_px), true);
+            used_h_fx = self.layoutGridChildren(nid, content, st.grid_cols, insetToFx(st.gap_px), depth + 1);
         } else if (self.hasBlockChildren(nid)) {
-            used_h_fx = self.layoutBlockChildren(nid, content);
+            used_h_fx = self.layoutBlockChildren(nid, content, depth + 1);
         } else {
             // Leaf / inline-formatting container (heading, paragraph, table cell, link bar)
-            used_h_fx = self.estimateInlineHeightFx(nid, content.w);
-            // Still lay out inline interactive children (links `<a>`, badges) via Z3-verified flex-row-wrap!
-            self.layoutInlineChildren(nid, content);
+            used_h_fx = self.estimateInlineHeightFx(nid, content.w, depth + 1);
+            // Still lay out inline interactive children (links `<a>`, badges, text) via Z3-verified flex-row-wrap!
+            self.layoutInlineChildren(nid, content, depth + 1);
         }
 
-        const total_h_raw = used_h_fx + pad.top + pad.bottom;
+        const total_h_raw: i32 = @min(536870912, used_h_fx +| pad.top +| pad.bottom);
         const final_h = if (st.height_px >= 0.0) pxToFx(st.height_px) else blk: {
             self.malm_calls += 1;
             break :blk core.clamp_size(total_h_raw, 0, core.MAX_DIM);
@@ -1233,7 +1408,8 @@ const LayoutState = struct {
         return final_box;
     }
 
-    fn layoutInlineChildren(self: *LayoutState, nid: u32, content: core.LayoutBox) void {
+    fn layoutInlineChildren(self: *LayoutState, nid: u32, content: core.LayoutBox, depth: u32) void {
+        if (depth >= MAX_LAYOUT_DEPTH) return;
         var cur = core.FlexRowCursor{
             .line_x = content.x,
             .line_y = content.y,
@@ -1253,7 +1429,7 @@ const LayoutState = struct {
                 cur.items_on_line = 0;
                 continue;
             }
-            const chars = self.measureInlineTextChars(c);
+            const chars = self.measureInlineTextChars(c, depth + 1);
             const char_w = cst.font_size_px * (if (cst.is_mono) @as(f32, 0.60) else @as(f32, 0.52));
             const est_w = pxToFx(@as(f32, @floatFromInt(@max(@as(usize, 1), chars))) * char_w + cst.pad_left + cst.pad_right);
             const est_h = pxToFx(cst.font_size_px * cst.line_height + cst.pad_top + cst.pad_bottom);
@@ -1279,32 +1455,17 @@ const LayoutState = struct {
             const step = core.layout_flex_row_step(content, cur, spec, 0, pxToFx(4.0), true);
             cur = step.cursor;
             self.recordBox(c, step.box);
+            // Hash any nested text nodes inside inline elements (e.g. <a><span>text</span></a>)
+            if (cnd.tag != .text and cnd.first_child != NO_NODE) {
+                self.layoutInlineChildren(c, step.box, depth + 1);
+            }
         }
     }
 
-    fn layoutRowAsFlex(self: *LayoutState, nid: u32, content: core.LayoutBox, gap_fx: i32, allow_wrap: bool) i32 {
-        // Count visible row children & compute total flex-grow / explicit width shares
-        var vis_count: u32 = 0;
-        var total_grow: i32 = 0;
-        var total_fixed: i32 = 0;
-        var c = self.dom.nodes.items[nid].first_child;
-        while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
-            const cst = self.styles[c];
-            if (cst.display == .none or self.dom.nodes.items[c].tag == .text) continue;
-            vis_count += 1;
-            if (cst.width_pct > 0.0) {
-                total_fixed += pxToFx(fxToPx(content.w) * (cst.width_pct / 100.0));
-            } else if (cst.width_px >= 0.0) {
-                total_fixed += pxToFx(cst.width_px);
-            } else {
-                const g: i32 = if (cst.flex_grow > 0) cst.flex_grow else 100;
-                total_grow = @min(core.MAX_TOTAL_GROW, total_grow + g);
-            }
-        }
-        if (vis_count == 0) return 0;
-
-        const total_gaps: i32 = if (vis_count > 1) @min(core.MAX_DIM, gap_fx * @as(i32, @intCast(vis_count - 1))) else 0;
-        const free_space: i32 = if (content.w > total_fixed + total_gaps) content.w - total_fixed - total_gaps else 0;
+    fn layoutGridChildren(self: *LayoutState, nid: u32, content: core.LayoutBox, cols: u32, gap_fx: i32, depth: u32) i32 {
+        const safe_cols: i32 = @intCast(@max(@as(u32, 1), @min(@as(u32, 64), cols)));
+        const total_gaps: i32 = @min(core.MAX_DIM, gap_fx * (safe_cols - 1));
+        const track_w: i32 = if (content.w > total_gaps) @divTrunc(content.w - total_gaps, safe_cols) else 0;
 
         var cur = core.FlexRowCursor{
             .line_x = content.x,
@@ -1314,6 +1475,162 @@ const LayoutState = struct {
             .items_on_line = 0,
         };
 
+        var col_idx: i32 = 0;
+        var c = self.dom.nodes.items[nid].first_child;
+        while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
+            const cst = self.styles[c];
+            if (cst.display == .none or self.dom.nodes.items[c].tag == .text) continue;
+
+            if (col_idx >= safe_cols) {
+                cur.line_x = content.x;
+                cur.line_y = @min(core.MAX_COORD, cur.line_y +| cur.line_h +| gap_fx);
+                cur.line_h = 0;
+                cur.items_on_line = 0;
+                col_idx = 0;
+            }
+
+            const probe_spec = core.ChildSpec{
+                .display = .flex_row,
+                .explicit_w = track_w,
+                .explicit_h = -1,
+                .min_w = 0,
+                .max_w = core.MAX_DIM,
+                .min_h = 0,
+                .max_h = core.MAX_DIM,
+                .flex_grow = 0,
+                .intrinsic_w = track_w,
+                .intrinsic_h = pxToFx(cst.font_size_px * cst.line_height),
+                .margin = .{
+                    .top = insetToFx(cst.margin_top),
+                    .right = insetToFx(cst.margin_right),
+                    .bottom = insetToFx(cst.margin_bottom),
+                    .left = insetToFx(cst.margin_left),
+                },
+            };
+            self.malm_calls += 1;
+            const probe = core.layout_flex_row_step(content, cur, probe_spec, 0, gap_fx, false);
+            const child_box = self.layoutNodeInner(c, probe.box, true, depth + 1);
+
+            var final_spec = probe_spec;
+            final_spec.explicit_h = child_box.h;
+            self.malm_calls += 1;
+            const committed = core.layout_flex_row_step(content, cur, final_spec, 0, gap_fx, false);
+            cur = committed.cursor;
+            col_idx += 1;
+        }
+        return @min(core.MAX_COORD, (cur.line_y - content.y) +| cur.line_h);
+    }
+
+    fn layoutFlexColChildren(self: *LayoutState, nid: u32, content: core.LayoutBox, gap_fx: i32, depth: u32) i32 {
+        var cursor_y = content.y;
+        var has_prev = false;
+        var c = self.dom.nodes.items[nid].first_child;
+        while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
+            const cnd = &self.dom.nodes.items[c];
+            const cst = self.styles[c];
+            if (cst.display == .none) continue;
+
+            if (cnd.tag == .text) {
+                const th = self.estimateInlineHeightFx(c, content.w, depth + 1);
+                const spec = core.ChildSpec{
+                    .display = .flex_col,
+                    .explicit_w = content.w,
+                    .explicit_h = th,
+                    .intrinsic_w = content.w,
+                    .intrinsic_h = th,
+                };
+                self.malm_calls += 1;
+                const step = core.layout_flex_col_step(content, cursor_y, spec, 0, gap_fx, has_prev);
+                self.recordBox(c, step.box);
+                cursor_y = step.next_y;
+                has_prev = true;
+                continue;
+            }
+
+            const probe_spec = core.ChildSpec{
+                .display = .flex_col,
+                .explicit_w = if (cst.width_px >= 0.0) pxToFx(cst.width_px) else -1,
+                .explicit_h = -1,
+                .min_w = pxToFx(cst.min_width_px),
+                .max_w = if (cst.max_width_px >= 0.0) pxToFx(cst.max_width_px) else core.MAX_DIM,
+                .min_h = 0,
+                .max_h = core.MAX_DIM,
+                .flex_grow = @min(core.MAX_GROW, cst.flex_grow),
+                .intrinsic_w = content.w,
+                .intrinsic_h = 0,
+                .margin = .{
+                    .top = insetToFx(cst.margin_top),
+                    .right = insetToFx(cst.margin_right),
+                    .bottom = insetToFx(cst.margin_bottom),
+                    .left = insetToFx(cst.margin_left),
+                },
+            };
+            self.malm_calls += 1;
+            const probe = core.layout_flex_col_step(content, cursor_y, probe_spec, 0, gap_fx, has_prev);
+            const laid = self.layoutNodeInner(c, probe.box, false, depth + 1);
+
+            var final_spec = probe_spec;
+            final_spec.explicit_h = laid.h;
+            self.malm_calls += 1;
+            const committed = core.layout_flex_col_step(content, cursor_y, final_spec, 0, gap_fx, has_prev);
+            cursor_y = committed.next_y;
+            has_prev = true;
+        }
+        return @min(core.MAX_COORD, cursor_y - content.y);
+    }
+
+    fn effectiveCellWidth(self: *const LayoutState, cst: ComputedStyle, col_idx: usize, is_table_row: bool) struct { pct: f32, px: f32 } {
+        var pct = cst.width_pct;
+        var px = cst.width_px;
+        if (is_table_row and self.active_table_cols.active and col_idx < MAX_TABLE_COLS) {
+            if (pct <= 0.0 and px < 0.0) {
+                if (self.active_table_cols.pct[col_idx] > 0.0) {
+                    pct = self.active_table_cols.pct[col_idx];
+                } else if (self.active_table_cols.px[col_idx] >= 0.0) {
+                    px = self.active_table_cols.px[col_idx];
+                }
+            }
+        }
+        return .{ .pct = pct, .px = px };
+    }
+
+    fn layoutRowAsFlex(self: *LayoutState, nid: u32, content: core.LayoutBox, gap_fx: i32, allow_wrap: bool, is_table_row: bool, depth: u32) i32 {
+        // Count visible row children & compute total flex-grow / explicit width shares
+        var vis_count: u32 = 0;
+        var total_grow: i32 = 0;
+        var total_fixed: i32 = 0;
+        var col_idx: usize = 0;
+        var c = self.dom.nodes.items[nid].first_child;
+        while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
+            const cst = self.styles[c];
+            if (cst.display == .none or self.dom.nodes.items[c].tag == .text) continue;
+            vis_count += 1;
+            const cw = self.effectiveCellWidth(cst, col_idx, is_table_row);
+            if (cw.pct > 0.0) {
+                total_fixed = @min(core.MAX_DIM, total_fixed +| pxToFx(fxToPx(content.w) * (cw.pct / 100.0)));
+            } else if (cw.px >= 0.0) {
+                total_fixed = @min(core.MAX_DIM, total_fixed +| pxToFx(cw.px));
+            } else {
+                const g: i32 = if (cst.flex_grow > 0) @min(core.MAX_GROW, cst.flex_grow) else 100;
+                total_grow = @min(core.MAX_TOTAL_GROW, total_grow + g);
+            }
+            col_idx += 1;
+        }
+        if (vis_count == 0) return 0;
+
+        const total_gaps: i32 = if (vis_count > 1) @min(core.MAX_DIM, gap_fx * @as(i32, @intCast(vis_count - 1))) else 0;
+        const raw_free: i32 = if (content.w > total_fixed +| total_gaps) content.w - (total_fixed +| total_gaps) else 0;
+        const free_space: i32 = @min(core.MAX_FLEX_FREE, raw_free);
+
+        var cur = core.FlexRowCursor{
+            .line_x = content.x,
+            .line_y = content.y,
+            .line_h = 0,
+            .max_right = content.x,
+            .items_on_line = 0,
+        };
+
+        col_idx = 0;
         c = self.dom.nodes.items[nid].first_child;
         while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
             const cst = self.styles[c];
@@ -1321,15 +1638,17 @@ const LayoutState = struct {
 
             var item_w: i32 = 0;
             var extra_w: i32 = 0;
-            if (cst.width_pct > 0.0) {
-                item_w = pxToFx(fxToPx(content.w) * (cst.width_pct / 100.0));
-            } else if (cst.width_px >= 0.0) {
-                item_w = pxToFx(cst.width_px);
+            const cw = self.effectiveCellWidth(cst, col_idx, is_table_row);
+            if (cw.pct > 0.0) {
+                item_w = pxToFx(fxToPx(content.w) * (cw.pct / 100.0));
+            } else if (cw.px >= 0.0) {
+                item_w = pxToFx(cw.px);
             } else {
-                const g: i32 = if (cst.flex_grow > 0) cst.flex_grow else 100;
+                const g: i32 = if (cst.flex_grow > 0) @min(core.MAX_GROW, cst.flex_grow) else 100;
                 self.malm_calls += 1;
                 extra_w = core.flex_grow_share(free_space, g, @max(1, total_grow));
             }
+            col_idx += 1;
 
             // First place child with verified layout_flex_row_step to get exact verified X, Y, W
             const probe_spec = core.ChildSpec{
@@ -1353,8 +1672,8 @@ const LayoutState = struct {
             self.malm_calls += 1;
             const probe = core.layout_flex_row_step(content, cur, probe_spec, extra_w, gap_fx, allow_wrap);
 
-            // Recursively lay out subtree inside the verified cell rectangle
-            const child_box = self.layoutNode(c, probe.box);
+            // Recursively lay out subtree inside the verified cell rectangle with width_pre_resolved=true!
+            const child_box = self.layoutNodeInner(c, probe.box, true, depth + 1);
 
             // Commit final verified cursor advance using actual measured child height
             var final_spec = probe_spec;
@@ -1363,10 +1682,10 @@ const LayoutState = struct {
             const committed = core.layout_flex_row_step(content, cur, final_spec, extra_w, gap_fx, allow_wrap);
             cur = committed.cursor;
         }
-        return @min(core.MAX_COORD, (cur.line_y - content.y) + cur.line_h);
+        return @min(core.MAX_COORD, (cur.line_y - content.y) +| cur.line_h);
     }
 
-    fn layoutBlockChildren(self: *LayoutState, nid: u32, content: core.LayoutBox) i32 {
+    fn layoutBlockChildren(self: *LayoutState, nid: u32, content: core.LayoutBox, depth: u32) i32 {
         var cursor_y = content.y;
         var c = self.dom.nodes.items[nid].first_child;
         while (c != NO_NODE) : (c = self.dom.nodes.items[c].next_sibling) {
@@ -1375,7 +1694,7 @@ const LayoutState = struct {
             if (cst.display == .none) continue;
 
             if (cnd.tag == .text) {
-                const th = self.estimateInlineHeightFx(c, content.w);
+                const th = self.estimateInlineHeightFx(c, content.w, depth + 1);
                 const spec = core.ChildSpec{
                     .display = .block,
                     .explicit_w = content.w,
@@ -1413,7 +1732,7 @@ const LayoutState = struct {
             if (cst.margin_auto_x and content.w > probe.box.w) {
                 probe.box.x = @min(core.MAX_COORD, content.x + @divTrunc(content.w - probe.box.w, 2));
             }
-            const laid = self.layoutNode(c, probe.box);
+            const laid = self.layoutNodeInner(c, probe.box, false, depth + 1);
 
             var final_spec = probe_spec;
             final_spec.explicit_h = laid.h;
@@ -1444,9 +1763,10 @@ fn writeEdnEscaped(buf: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, s
     try buf.append(alloc, '"');
 }
 
-fn collectSubtreeText(dom: *const DomTree, nid: u32, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, limit: usize) !void {
-    if (out.items.len >= limit) return;
+fn collectSubtreeText(dom: *const DomTree, nid: u32, out: *std.ArrayListUnmanaged(u8), alloc: std.mem.Allocator, limit: usize, depth: u32) !void {
+    if (out.items.len >= limit or depth >= MAX_LAYOUT_DEPTH) return;
     const nd = &dom.nodes.items[nid];
+    if (isSecretInput(nd)) return;
     if (nd.tag == .text) {
         if (out.items.len > 0 and out.items[out.items.len - 1] != ' ') try out.append(alloc, ' ');
         const take = @min(nd.text.len, limit - out.items.len);
@@ -1455,7 +1775,7 @@ fn collectSubtreeText(dom: *const DomTree, nid: u32, out: *std.ArrayListUnmanage
     }
     var c = nd.first_child;
     while (c != NO_NODE and out.items.len < limit) : (c = dom.nodes.items[c].next_sibling) {
-        try collectSubtreeText(dom, c, out, alloc, limit);
+        try collectSubtreeText(dom, c, out, alloc, limit, depth + 1);
     }
 }
 
@@ -1478,12 +1798,12 @@ fn exportEdnDom(
     try out.appendSlice(alloc, "\n :title ");
     try writeEdnEscaped(&out, alloc, dom.title_text);
 
-    var tmp: [256]u8 = undefined;
+    var tmp: [320]u8 = undefined;
     const hdr = std.fmt.bufPrint(
         &tmp,
-        "\n :dom-rev \"{x:0>16}\"\n :viewport {{:logical-w {d:.0} :logical-h {d:.0} :scale 1.6 :phys-w {d:.0} :phys-h {d:.0}}}\n :stats {{:html-bytes {d} :dom-nodes {d} :css-rules {d} :layout-boxes {d} :malm-calls {d} :invariant-failures {d}}}\n :nodes [\n",
+        "\n :dom-rev \"{s}\"\n :dom-rev-alg :sha256-128\n :viewport {{:logical-w {d:.0} :logical-h {d:.0} :scale 1.6 :phys-w {d:.0} :phys-h {d:.0}}}\n :stats {{:html-bytes {d} :dom-nodes {d} :css-rules {d} :layout-boxes {d} :malm-calls {d} :box-sign-failures {d}}}\n :nodes [\n",
         .{
-            ls.dom_rev_hash,
+            ls.dom_rev_hex[0..32],
             viewport_w,
             viewport_h,
             viewport_w * 1.6,
@@ -1503,21 +1823,22 @@ fn exportEdnDom(
         if (!ls.has_box[nid] or nd.tag == .text or nd.tag == .document) continue;
         const b = ls.boxes[nid];
         const is_interesting = switch (nd.tag) {
-            .h1, .h2, .h3, .h4, .a, .table, .tr, .th, .td, .section, .nav, .article, .main_el, .p, .li, .figure => true,
+            .h1, .h2, .h3, .h4, .a, .table, .tr, .th, .td, .section, .nav, .article, .main_el, .p, .li, .figure, .form, .input, .button => true,
             else => nd.id.len > 0,
         };
         if (!is_interesting) continue;
 
+        const secret = isSecretInput(nd);
         scratch.items.len = 0;
-        if (nd.tag == .h1 or nd.tag == .h2 or nd.tag == .h3 or nd.tag == .h4 or
-            nd.tag == .a or nd.tag == .th or nd.tag == .td)
+        if (!secret and (nd.tag == .h1 or nd.tag == .h2 or nd.tag == .h3 or nd.tag == .h4 or
+            nd.tag == .a or nd.tag == .th or nd.tag == .td or nd.tag == .button))
         {
-            try collectSubtreeText(dom, nid, &scratch, alloc, 240);
+            try collectSubtreeText(dom, nid, &scratch, alloc, 240, 0);
         }
 
         const line = std.fmt.bufPrint(
             &tmp,
-            "  {{:id {d} :parent {d} :tag :{s} :box {{:x {d:.1} :y {d:.1} :w {d:.1} :h {d:.1}}}",
+            "  {{:id {d} :parent {d} :tag :{s} :trust :untrusted-web :box {{:x {d:.1} :y {d:.1} :w {d:.1} :h {d:.1}}}",
             .{
                 nid,
                 if (nd.parent == NO_NODE) @as(i64, -1) else @as(i64, nd.parent),
@@ -1530,6 +1851,9 @@ fn exportEdnDom(
         ) catch unreachable;
         try out.appendSlice(alloc, line);
 
+        if (secret) {
+            try out.appendSlice(alloc, " :secret true");
+        }
         if (nd.id.len > 0) {
             try out.appendSlice(alloc, " :dom-id ");
             try writeEdnEscaped(&out, alloc, nd.id);
@@ -1538,7 +1862,19 @@ fn exportEdnDom(
             try out.appendSlice(alloc, " :href ");
             try writeEdnEscaped(&out, alloc, nd.href);
         }
-        if (scratch.items.len > 0) {
+        if (nd.form_action.len > 0) {
+            try out.appendSlice(alloc, " :action ");
+            try writeEdnEscaped(&out, alloc, nd.form_action);
+        }
+        if (nd.input_type.len > 0) {
+            try out.appendSlice(alloc, " :input-type ");
+            try writeEdnEscaped(&out, alloc, nd.input_type);
+        }
+        if (nd.input_name.len > 0) {
+            try out.appendSlice(alloc, " :name ");
+            try writeEdnEscaped(&out, alloc, nd.input_name);
+        }
+        if (!secret and scratch.items.len > 0) {
             try out.appendSlice(alloc, " :text ");
             try writeEdnEscaped(&out, alloc, scratch.items);
         }
@@ -1597,39 +1933,61 @@ fn writeStdout(msg: []const u8) void {
     }
 }
 
-const ProcMem = struct { vm_rss_kb: u64 = 0, vm_hwm_kb: u64 = 0 };
+const ProcMem = struct {
+    vm_rss_kb: u64 = 0,
+    vm_hwm_kb: u64 = 0,
+    smaps_rss_kb: u64 = 0,
+    smaps_pss_kb: u64 = 0,
+    smaps_anon_kb: u64 = 0,
+};
+
+fn parseKbField(line: []const u8, prefix: []const u8) ?u64 {
+    if (!std.mem.startsWith(u8, line, prefix)) return null;
+    var tok = std.mem.tokenizeAny(u8, line[prefix.len..], " \t");
+    if (tok.next()) |num| return std.fmt.parseInt(u64, num, 10) catch null;
+    return null;
+}
 
 fn readProcSelfMem(alloc: std.mem.Allocator) ProcMem {
     var pm = ProcMem{};
-    const raw = readEntireFile(alloc, "/proc/self/status") catch return pm;
-    var it = std.mem.splitScalar(u8, raw, '\n');
-    while (it.next()) |line| {
-        if (std.mem.startsWith(u8, line, "VmRSS:")) {
-            var tok = std.mem.tokenizeAny(u8, line[6..], " \t");
-            if (tok.next()) |num| pm.vm_rss_kb = std.fmt.parseInt(u64, num, 10) catch 0;
-        } else if (std.mem.startsWith(u8, line, "VmHWM:")) {
-            var tok = std.mem.tokenizeAny(u8, line[6..], " \t");
-            if (tok.next()) |num| pm.vm_hwm_kb = std.fmt.parseInt(u64, num, 10) catch 0;
+    if (readEntireFile(alloc, "/proc/self/status")) |raw| {
+        var it = std.mem.splitScalar(u8, raw, '\n');
+        while (it.next()) |line| {
+            if (parseKbField(line, "VmRSS:")) |v| pm.vm_rss_kb = v;
+            if (parseKbField(line, "VmHWM:")) |v| pm.vm_hwm_kb = v;
         }
-    }
+    } else |_| {}
+    if (readEntireFile(alloc, "/proc/self/smaps_rollup")) |raw| {
+        var it = std.mem.splitScalar(u8, raw, '\n');
+        while (it.next()) |line| {
+            if (parseKbField(line, "Rss:")) |v| pm.smaps_rss_kb = v;
+            if (parseKbField(line, "Pss:")) |v| pm.smaps_pss_kb = v;
+            if (parseKbField(line, "Anonymous:")) |v| pm.smaps_anon_kb = v;
+        }
+    } else |_| {}
     return pm;
 }
 
 const RunMetrics = struct {
     parse_ns: u64,
+    css_parse_ns: u64,
+    css_match_ns: u64,
+    css_apply_ns: u64,
     css_ns: u64,
     layout_ns: u64,
     edn_ns: u64,
     arena_bytes: usize,
     struct_bytes: usize,
     dom_nodes: usize,
+    element_nodes: u64,
     css_rules: usize,
+    selector_checks: u64,
     layout_boxes: u64,
     malm_calls: u64,
     invariant_failures: u64,
     doc_height_px: f32,
     edn_bytes: usize,
-    dom_rev_hash: u64,
+    dom_rev_hex: [32]u8,
 };
 
 fn runPipelineOnce(
@@ -1638,6 +1996,7 @@ fn runPipelineOnce(
     viewport_w: f32,
     viewport_h: f32,
     edn_out_path: ?[*:0]const u8,
+    profile_css: bool,
 ) !RunMetrics {
     var counter = CountingAllocator{ .child = std.heap.page_allocator };
     var arena = std.heap.ArenaAllocator.init(counter.allocator());
@@ -1652,7 +2011,8 @@ fn runPipelineOnce(
     for (dom.css_chunks.items) |chunk| {
         try parseCssInto(a, &ss, chunk, viewport_w);
     }
-    const styles = try computeStyles(a, &dom, &ss);
+    const t_css_p = monoNs();
+    const cas = try computeStyles(a, &dom, &ss, profile_css);
     const t2 = monoNs();
 
     const boxes = try a.alloc(core.LayoutBox, dom.nodes.items.len);
@@ -1661,7 +2021,7 @@ fn runPipelineOnce(
 
     var ls = LayoutState{
         .dom = &dom,
-        .styles = styles,
+        .styles = cas.styles,
         .boxes = boxes,
         .has_box = has_box,
     };
@@ -1672,6 +2032,7 @@ fn runPipelineOnce(
         .h = pxToFx(viewport_h),
     };
     const doc_box = ls.layoutNode(0, root_box);
+    ls.finalizeDomRev();
     const t3 = monoNs();
 
     const edn = try exportEdnDom(a, source_path, html.len, &dom, &ss, &ls, viewport_w, viewport_h);
@@ -1689,20 +2050,214 @@ fn runPipelineOnce(
 
     return .{
         .parse_ns = t1 - t0,
+        .css_parse_ns = t_css_p - t1,
+        .css_match_ns = cas.match_ns,
+        .css_apply_ns = cas.apply_ns,
         .css_ns = t2 - t1,
         .layout_ns = t3 - t2,
         .edn_ns = t4 - t3,
         .arena_bytes = counter.bytes_peak,
         .struct_bytes = struct_bytes,
         .dom_nodes = dom.nodes.items.len,
+        .element_nodes = cas.element_nodes,
         .css_rules = ss.rules.items.len,
+        .selector_checks = cas.selector_checks,
         .layout_boxes = ls.boxes_laid_out,
         .malm_calls = ls.malm_calls,
         .invariant_failures = ls.invariant_failures,
         .doc_height_px = fxToPx(doc_box.h),
         .edn_bytes = edn.len,
-        .dom_rev_hash = ls.dom_rev_hash,
+        .dom_rev_hex = ls.dom_rev_hex,
     };
+}
+
+fn runSelfTests() !void {
+    const builtin = @import("builtin");
+    const malm_rt = @import("malm_rt.zig");
+    var buf: [512]u8 = undefined;
+
+    const hdr = std.fmt.bufPrint(&buf, "=== GLAS Self-Test Suite (Zig mode={s}, malm_rt.safe_mode={}) ===\n", .{
+        @tagName(builtin.mode),
+        malm_rt.safe_mode,
+    }) catch unreachable;
+    writeStdout(hdr);
+
+    // 1. Regression (C2): Table td:first-child { width: 38% } must NOT double-apply percentage!
+    {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const html =
+            \\<style>table{width:100%} td:first-child{width:38%}</style>
+            \\<table><tr><th>Doc</th><th>Summary</th></tr>
+            \\<tr><td>Col1</td><td>Col2</td></tr></table>
+        ;
+        const dom = try parseHtml(a, html);
+        var ss = Stylesheet{};
+        for (dom.css_chunks.items) |chunk| try parseCssInto(a, &ss, chunk, 1000.0);
+        const cas = try computeStyles(a, &dom, &ss, false);
+        const boxes = try a.alloc(core.LayoutBox, dom.nodes.items.len);
+        const has_box = try a.alloc(bool, dom.nodes.items.len);
+        @memset(has_box, false);
+        var ls = LayoutState{ .dom = &dom, .styles = cas.styles, .boxes = boxes, .has_box = has_box };
+        _ = ls.layoutNode(0, .{ .x = 0, .y = 0, .w = pxToFx(1000.0), .h = pxToFx(600.0) });
+
+        var th0_w: f32 = -1;
+        var td0_w: f32 = -1;
+        var td1_x: f32 = -1;
+        var td1_w: f32 = -1;
+        for (dom.nodes.items, 0..) |nd, i| {
+            if (!ls.has_box[i]) continue;
+            if (nd.tag == .th and th0_w < 0) th0_w = fxToPx(ls.boxes[i].w);
+            if (nd.tag == .td) {
+                if (td0_w < 0) {
+                    td0_w = fxToPx(ls.boxes[i].w);
+                } else if (td1_w < 0) {
+                    td1_x = fxToPx(ls.boxes[i].x);
+                    td1_w = fxToPx(ls.boxes[i].w);
+                }
+            }
+        }
+        if (@abs(td0_w - 380.0) > 0.1 or @abs(td1_x - 380.0) > 0.1 or @abs(td1_w - 620.0) > 0.1 or @abs(th0_w - 380.0) > 0.1) {
+            writeStdout("FAIL: table double-% regression failed!\n");
+            std.process.exit(1);
+        }
+        const msg = std.fmt.bufPrint(&buf, "  [PASS] table 38%% width (no double-%%): th0={d:.1}px td0={d:.1}px td1=({d:.1}, {d:.1})px gap=0.0px\n", .{
+            th0_w, td0_w, td1_x, td1_w,
+        }) catch unreachable;
+        writeStdout(msg);
+    }
+
+    // 2. Regression (M3): dom-rev MUST change on same-length href swap AND same-length text swap!
+    {
+        const m_good = try runPipelineOnce("<a href=\"https://good.ex/a\">Open</a>", "mem", 1000, 600, null, false);
+        const m_evil = try runPipelineOnce("<a href=\"https://evil.ex/a\">Open</a>", "mem", 1000, 600, null, false);
+        if (std.mem.eql(u8, &m_good.dom_rev_hex, &m_evil.dom_rev_hex)) {
+            writeStdout("FAIL: dom-rev unchanged after same-length href swap!\n");
+            std.process.exit(1);
+        }
+        const m_sub = try runPipelineOnce("<button>Submit</button>", "mem", 1000, 600, null, false);
+        const m_can = try runPipelineOnce("<button>Cancel</button>", "mem", 1000, 600, null, false);
+        if (std.mem.eql(u8, &m_sub.dom_rev_hex, &m_can.dom_rev_hex)) {
+            writeStdout("FAIL: dom-rev unchanged after same-length button text swap!\n");
+            std.process.exit(1);
+        }
+        const msg = std.fmt.bufPrint(&buf, "  [PASS] dom-rev SHA-256 sensitivity: href ({s} != {s}), btn ({s} != {s})\n", .{
+            m_good.dom_rev_hex[0..12], m_evil.dom_rev_hex[0..12],
+            m_sub.dom_rev_hex[0..12],  m_can.dom_rev_hex[0..12],
+        }) catch unreachable;
+        writeStdout(msg);
+    }
+
+    // 3. Regression (M3): :trust :untrusted-web + :secret true redaction on password inputs!
+    {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const html = "<form action=\"/login\"><input type=\"password\" name=\"pw\" value=\"hunter2\"></form>";
+        const dom = try parseHtml(a, html);
+        var ss = Stylesheet{};
+        const cas = try computeStyles(a, &dom, &ss, false);
+        const boxes = try a.alloc(core.LayoutBox, dom.nodes.items.len);
+        const has_box = try a.alloc(bool, dom.nodes.items.len);
+        @memset(has_box, false);
+        var ls = LayoutState{ .dom = &dom, .styles = cas.styles, .boxes = boxes, .has_box = has_box };
+        _ = ls.layoutNode(0, .{ .x = 0, .y = 0, .w = pxToFx(1000.0), .h = pxToFx(600.0) });
+        ls.finalizeDomRev();
+        const edn = try exportEdnDom(a, "mem", html.len, &dom, &ss, &ls, 1000, 600);
+        if (std.mem.indexOf(u8, edn, ":trust :untrusted-web") == null or
+            std.mem.indexOf(u8, edn, ":secret true") == null or
+            std.mem.indexOf(u8, edn, "hunter2") != null)
+        {
+            writeStdout("FAIL: password secret redaction or trust tagging failed!\n");
+            std.process.exit(1);
+        }
+        writeStdout("  [PASS] EDN taint & secret redaction (:trust :untrusted-web, :secret true, 0 plaintext leak)\n");
+    }
+
+    // 4. Regression (C1 + m2): Malformed HTML/CSS (NaN, Inf, huge dims, 300-deep nesting) under ReleaseSafe!
+    {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const bad_cases = [_][]const u8{
+            "<div style=\"margin:nanpx;padding:infpx;width:-nanpx;height:-infpx;flex-grow:nan;font-size:nanpx;line-height:inf;gap:nanpx\">nan</div>",
+            "<div style=\"width:999999999px;height:999999999px;margin:999999999px;padding:999999999px\">huge</div>",
+            "<div style=\"display:flex;flex-direction:column;gap:12px\"><p>A</p><p>B</p></div>",
+            "<table <tr <td unclosed <!-- broken comment",
+            "",
+        };
+        for (bad_cases) |tc| {
+            const m = try runPipelineOnce(tc, "fuzz", 1600, 1000, null, false);
+            if (m.invariant_failures != 0) {
+                writeStdout("FAIL: invariant failure on malformed case!\n");
+                std.process.exit(1);
+            }
+        }
+        // Deep nesting (300 nested <div>s)
+        var deep: std.ArrayListUnmanaged(u8) = .empty;
+        for (0..300) |_| try deep.appendSlice(a, "<div>");
+        try deep.appendSlice(a, "deep-leaf");
+        for (0..300) |_| try deep.appendSlice(a, "</div>");
+        const m_deep = try runPipelineOnce(deep.items, "deep", 1600, 1000, null, false);
+        if (m_deep.invariant_failures != 0) {
+            writeStdout("FAIL: invariant failure on 300-deep nesting!\n");
+            std.process.exit(1);
+        }
+        writeStdout("  [PASS] malformed HTML/CSS corpus (NaN/Inf/huge/broken/300-deep) with 0 panics & 0 Malm contract traps\n");
+    }
+
+    // 5. Regression (C2): CSS Grid respects grid-template-columns count (2 columns -> 2 rows for 4 items)!
+    {
+        var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+        defer arena.deinit();
+        const a = arena.allocator();
+        const html = "<div style=\"display:grid;grid-template-columns:1fr 1fr;gap:20px\"><p>1</p><p>2</p><p>3</p><p>4</p></div>";
+        const dom = try parseHtml(a, html);
+        var ss = Stylesheet{};
+        const cas = try computeStyles(a, &dom, &ss, false);
+        const boxes = try a.alloc(core.LayoutBox, dom.nodes.items.len);
+        const has_box = try a.alloc(bool, dom.nodes.items.len);
+        @memset(has_box, false);
+        var ls = LayoutState{ .dom = &dom, .styles = cas.styles, .boxes = boxes, .has_box = has_box };
+        _ = ls.layoutNode(0, .{ .x = 0, .y = 0, .w = pxToFx(1000.0), .h = pxToFx(600.0) });
+
+        var p_boxes: [4]core.LayoutBox = undefined;
+        var pi: usize = 0;
+        for (dom.nodes.items, 0..) |nd, i| {
+            if (nd.tag == .p and ls.has_box[i] and pi < 4) {
+                p_boxes[pi] = ls.boxes[i];
+                pi += 1;
+            }
+        }
+        if (pi != 4 or @abs(fxToPx(p_boxes[0].w) - 490.0) > 0.2 or @abs(fxToPx(p_boxes[1].x) - 510.0) > 0.2 or
+            p_boxes[2].x != p_boxes[0].x or p_boxes[2].y <= p_boxes[0].y)
+        {
+            writeStdout("FAIL: CSS grid-template-columns wrapping failed!\n");
+            std.process.exit(1);
+        }
+        writeStdout("  [PASS] CSS grid 2-column track sizing & row wrap (490px + 20px gap + 490px, row 2 wrapped)\n");
+    }
+
+    // 6. Exercise ALL remaining Malm-verified container & relational functions under ReleaseSafe!
+    {
+        const container = core.LayoutBox{ .x = 0, .y = 0, .w = pxToFx(1000.0), .h = pxToFx(800.0) };
+        const pad = core.Insets{ .top = pxToFx(10.0), .right = pxToFx(10.0), .bottom = pxToFx(10.0), .left = pxToFx(10.0) };
+        var specs: [64]core.ChildSpec = @splat(core.ChildSpec{});
+        specs[0] = .{ .display = .block, .explicit_w = pxToFx(200.0), .explicit_h = pxToFx(40.0), .flex_grow = 100 };
+        specs[1] = .{ .display = .block, .explicit_w = pxToFx(200.0), .explicit_h = pxToFx(40.0), .flex_grow = 100 };
+        const blk_res = core.layout_block_container(container, pad, specs, 2);
+        const flx_res = core.layout_flex_row_container(container, pad, specs, 2, pxToFx(10.0), false);
+        const content = core.resolve_content_box(container, pad);
+        const cur0 = core.FlexRowCursor{ .line_x = content.x, .line_y = content.y, .line_h = 0, .max_right = content.x, .items_on_line = 0 };
+        const ok_flx = core.prove_adjacent_flex_non_overlap(content, cur0, specs[0], specs[1], 0, 0, pxToFx(10.0));
+        const ok_blk = core.prove_adjacent_block_non_overlap(content, content.y, specs[0], specs[1]);
+        if (blk_res.count != 2 or flx_res.count != 2 or !ok_flx or !ok_blk) {
+            writeStdout("FAIL: Malm container/relational lemma check failed!\n");
+            std.process.exit(1);
+        }
+        writeStdout("  [PASS] All 10 Malm-verified functions exercised under active runtime contracts\n");
+    }
 }
 
 fn medianU64(arr: []u64) u64 {
@@ -1719,9 +2274,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     var bench_iters: usize = 30;
     var viewport_w: f32 = 1600.0;
     var viewport_h: f32 = 1000.0;
+    var self_test = false;
 
     while (arg_it.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--edn-out")) {
+        if (std.mem.eql(u8, arg, "--self-test")) {
+            self_test = true;
+        } else if (std.mem.eql(u8, arg, "--edn-out")) {
             edn_out_z = arg_it.next();
         } else if (std.mem.eql(u8, arg, "--bench")) {
             if (arg_it.next()) |s| bench_iters = std.fmt.parseInt(usize, s, 10) catch 30;
@@ -1734,8 +2292,13 @@ pub fn main(init: std.process.Init.Minimal) !void {
         }
     }
 
+    if (self_test) {
+        try runSelfTests();
+        if (html_path_z == null) return;
+    }
+
     const path_z = html_path_z orelse {
-        writeStdout("usage: glas_engine <html_path> [--edn-out path.edn] [--bench N] [--viewport-w 1600]\n");
+        writeStdout("usage: glas_engine <html_path> [--edn-out path.edn] [--bench N] [--viewport-w 1600] [--self-test]\n");
         return;
     };
 
@@ -1743,75 +2306,111 @@ pub fn main(init: std.process.Init.Minimal) !void {
     defer file_arena.deinit();
     const html = try readEntireFile(file_arena.allocator(), path_z.ptr);
 
-    // Warmup + first run writes EDN output
-    const first = try runPipelineOnce(html, path_z, viewport_w, viewport_h, if (edn_out_z) |e| e.ptr else null);
+    // Warmup + first run writes EDN output; separate 5-run CSS breakdown profile
+    const first = try runPipelineOnce(html, path_z, viewport_w, viewport_h, if (edn_out_z) |e| e.ptr else null, false);
+    var prof_p: [5]u64 = undefined;
+    var prof_m: [5]u64 = undefined;
+    var prof_a: [5]u64 = undefined;
+    for (0..5) |k| {
+        const pm_run = try runPipelineOnce(html, path_z, viewport_w, viewport_h, null, true);
+        prof_p[k] = pm_run.css_parse_ns;
+        prof_m[k] = pm_run.css_match_ns;
+        prof_a[k] = pm_run.css_apply_ns;
+    }
 
-    // Timed iterations for stable median / p95 latencies
+    // Timed iterations (zero per-node syscalls!) — pick the exact median-total run so stages sum cleanly!
+    const IterTiming = struct {
+        parse_ns: u64,
+        css_ns: u64,
+        layout_ns: u64,
+        edn_ns: u64,
+        tot_ns: u64,
+        fn lessThan(_: void, a: @This(), b: @This()) bool {
+            return a.tot_ns < b.tot_ns;
+        }
+    };
     const iters = @max(@as(usize, 1), bench_iters);
-    const parse_t = try file_arena.allocator().alloc(u64, iters);
-    const css_t = try file_arena.allocator().alloc(u64, iters);
-    const lay_t = try file_arena.allocator().alloc(u64, iters);
-    const edn_t = try file_arena.allocator().alloc(u64, iters);
-    const tot_t = try file_arena.allocator().alloc(u64, iters);
+    const runs = try file_arena.allocator().alloc(IterTiming, iters);
 
     for (0..iters) |k| {
-        const m = try runPipelineOnce(html, path_z, viewport_w, viewport_h, null);
-        parse_t[k] = m.parse_ns;
-        css_t[k] = m.css_ns;
-        lay_t[k] = m.layout_ns;
-        edn_t[k] = m.edn_ns;
-        tot_t[k] = m.parse_ns + m.css_ns + m.layout_ns + m.edn_ns;
+        const m = try runPipelineOnce(html, path_z, viewport_w, viewport_h, null, false);
+        runs[k] = .{
+            .parse_ns = m.parse_ns,
+            .css_ns = m.css_ns,
+            .layout_ns = m.layout_ns,
+            .edn_ns = m.edn_ns,
+            .tot_ns = m.parse_ns + m.css_ns + m.layout_ns + m.edn_ns,
+        };
     }
 
     const pm = readProcSelfMem(file_arena.allocator());
-    const p_med = @as(f64, @floatFromInt(medianU64(parse_t))) / 1000.0;
-    const c_med = @as(f64, @floatFromInt(medianU64(css_t))) / 1000.0;
-    const l_med = @as(f64, @floatFromInt(medianU64(lay_t))) / 1000.0;
-    const e_med = @as(f64, @floatFromInt(medianU64(edn_t))) / 1000.0;
-    const t_med = @as(f64, @floatFromInt(medianU64(tot_t))) / 1000.0;
-    std.mem.sort(u64, tot_t, {}, std.sort.asc(u64));
-    const t_p95 = @as(f64, @floatFromInt(tot_t[(iters * 95) / 100])) / 1000.0;
+    std.mem.sort(IterTiming, runs, {}, IterTiming.lessThan);
+    const med = runs[iters / 2];
+    const p_med = @as(f64, @floatFromInt(med.parse_ns)) / 1000.0;
+    const c_med = @as(f64, @floatFromInt(med.css_ns)) / 1000.0;
+    const l_med = @as(f64, @floatFromInt(med.layout_ns)) / 1000.0;
+    const e_med = @as(f64, @floatFromInt(med.edn_ns)) / 1000.0;
+    const t_med = @as(f64, @floatFromInt(med.tot_ns)) / 1000.0;
+    const t_p95 = @as(f64, @floatFromInt(runs[(iters * 95) / 100].tot_ns)) / 1000.0;
+    const cp_med = @as(f64, @floatFromInt(medianU64(&prof_p))) / 1000.0;
+    const cm_med = @as(f64, @floatFromInt(medianU64(&prof_m))) / 1000.0;
+    const ca_med = @as(f64, @floatFromInt(medianU64(&prof_a))) / 1000.0;
 
+    const malm_rt = @import("malm_rt.zig");
     var out_buf: [2048]u8 = undefined;
-    const report = std.fmt.bufPrint(&out_buf,
+    const part1 = std.fmt.bufPrint(&out_buf,
         \\Page: {s} ({d} bytes, {d:.1} KB)
-        \\  DOM nodes           : {d}
-        \\  CSS rules parsed    : {d}
-        \\  Layout boxes emitted: {d} (document height: {d:.1} px @ {d:.0}x{d:.0} logical)
-        \\  Malm verified calls : {d} (runtime invariant failures: {d})
-        \\  DOM rev hash (FNV64): {x:0>16}
+        \\  DOM nodes           : {d} (elements: {d})
+        \\  CSS rules parsed    : {d} (actual selector checks: {d})
+        \\  Layout boxes emitted: {d} (document height: {d:.1} px @ {d:.0}x{d:.0} logical; MAX_DIM={d:.0} px)
+        \\  Malm kernel calls   : {d} (contracts_checked={}, box_sign_failures={d})
+        \\  DOM rev (SHA256-128): {s}
         \\  Timings (median of {d} runs):
         \\    HTML5 parse       : {d:.1} us
-        \\    CSS parse+cascade : {d:.1} us
-        \\    Verified layout   : {d:.1} us
+        \\    CSS total         : {d:.1} us (parse={d:.1} us, match={d:.1} us, decl_apply={d:.1} us)
+        \\    Layout (Malm+Zig) : {d:.1} us
         \\    EDN DOM export    : {d:.1} us
         \\    Total end-to-end  : {d:.1} us (p95: {d:.1} us)
-        \\  Memory footprint:
-        \\    Dense struct+EDN    : {d:.1} KB ({d} bytes)
-        \\    Arena reserved peak : {d:.1} KB ({d} bytes)
-        \\    EDN DOM view size   : {d:.1} KB ({d} bytes)
-        \\    Process VmRSS/HWM   : {d} KB / {d} KB ({d:.2} MB)
         \\
     , .{
         path_z,
         html.len,
         @as(f64, @floatFromInt(html.len)) / 1024.0,
         first.dom_nodes,
+        first.element_nodes,
         first.css_rules,
+        first.selector_checks,
         first.layout_boxes,
         first.doc_height_px,
         viewport_w,
         viewport_h,
+        fxToPx(core.MAX_DIM),
         first.malm_calls,
+        malm_rt.safe_mode,
         first.invariant_failures,
-        first.dom_rev_hash,
+        first.dom_rev_hex[0..32],
         iters,
         p_med,
         c_med,
+        cp_med,
+        cm_med,
+        ca_med,
         l_med,
         e_med,
         t_med,
         t_p95,
+    }) catch unreachable;
+    writeStdout(part1);
+
+    const part2 = std.fmt.bufPrint(&out_buf,
+        \\  Memory footprint:
+        \\    Dense struct+EDN    : {d:.1} KB ({d} bytes)
+        \\    Arena reserved peak : {d:.1} KB ({d} bytes)
+        \\    EDN DOM view size   : {d:.1} KB ({d} bytes)
+        \\    Process VmRSS/HWM   : {d} KB / {d} KB ({d:.2} MB)
+        \\    smaps_rollup        : Rss={d} KB, Pss={d} KB, Anon={d} KB
+        \\
+    , .{
         @as(f64, @floatFromInt(first.struct_bytes)) / 1024.0,
         first.struct_bytes,
         @as(f64, @floatFromInt(first.arena_bytes)) / 1024.0,
@@ -1821,9 +2420,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
         pm.vm_rss_kb,
         pm.vm_hwm_kb,
         @as(f64, @floatFromInt(pm.vm_hwm_kb)) / 1024.0,
+        pm.smaps_rss_kb,
+        pm.smaps_pss_kb,
+        pm.smaps_anon_kb,
     }) catch unreachable;
-
-    writeStdout(report);
+    writeStdout(part2);
     if (first.invariant_failures != 0) {
         std.process.exit(2);
     }

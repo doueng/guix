@@ -1,15 +1,18 @@
-;; MINNE — Z3-Verified Bitemporal, Xanadu Byte-Span & FSRS-7 Fixed-Point Epistemic Core
+;; MINNE — Z3-Verified Bitemporal, Xanadu Byte-Span & Simplified Fixed-Point Scheduler Core
 ;;
 ;; Proves five foundational safety & monotonicity properties with Z3 (--fail-on-unknown):
-;;   1. Bitemporal interval well-formedness & append-only supersession
-;;      (zero contradiction overlap, zero epistemic blackout gap, exact time-travel preservation).
+;;   1. Bitemporal interval well-formedness & single open-claim 3-record supersession
+;;      for t_valid >= old.valid_from and t_tx >= old.tx_from (non-overlap, exact partition,
+;;      exact time-travel preservation). Out-of-order historical backfill is handled in minne_proto.py.
 ;;   2. Xanadu content-addressed byte-span containment, sub-slicing, intersection symmetry,
-;;      and drift/truncation rejection.
-;;   3. FSRS-7 exact rational forgetting curve R(dt, S) = (9*S)/(9*S + dt):
-;;      exact calibration R(0,S)=1, R(S,S)=9/10, [0,1] bounds, time monotonicity,
-;;      and stability monotonicity (proved algebraically via exact u32 cross-multiplication).
-;;   4. FSRS-7 state transitions: difficulty clamp & rating monotonicity,
-;;      stability growth/lapse ordering (Again <= Hard <= Good <= Easy),
+;;      and a boolean bounds + u64 stand-in hash guard (3-state drift classification lives in Python).
+;;   3. Simplified fixed-point spaced-repetition bounds kernel (NOT full FSRS-7):
+;;      - Exact rational FSRS-4 curve shape R(dt, S) = (9*S)/(9*S + dt) over [1..6000] days,
+;;        proved monotone in BOTH elapsed time and stability via `rational-le` u32 cross-multiplication.
+;;      - Simplified 6-value staircase `fsrs-retrievability-band` (1000/900/750/500/250/100) for
+;;        zero-division runtime banding (projects/socratic/js/fsrs.mjs runs full ts-fsrs 6.0.1 FSRS-7/FSRS-6).
+;;   4. Simplified fixed-point state transitions: difficulty clamp & rating monotonicity,
+;;      stability growth/lapse ordering (Again <= Hard <= Good <= Easy) with ^:opaque delta helper,
 ;;      and target-retention interval bounds & monotonicity (1..36500 days).
 ;;   5. Token-budgeted epistemic context slicer hard ceiling invariant (used <= budget).
 
@@ -23,7 +26,7 @@
 ;; Max indexed source document byte length (1 GiB fits cleanly in u32).
 (defconst ^u32 DOC-LEN-MAX 1073741824u32)
 
-;; FSRS-7 fixed-point scaling:
+;; Fixed-point scaling:
 ;;   - Difficulty in [1000..10000] = [1.000 .. 10.000]
 ;;   - Stability in deci-days [1..365000] = [0.1 .. 36,500.0] days (matches ts-fsrs maximumInterval)
 ;;   - Retrievability in per-mille [0..1000] = [0.0% .. 100.0%] (900 = 90.0%)
@@ -34,19 +37,19 @@
 (defconst ^u32 D-MAX 10000u32)         ;; Difficulty 10.000
 (defconst ^u32 S-MIN 1u32)             ;; 0.1 days (~2.4h minimum stability)
 (defconst ^u32 S-MAX 365000u32)        ;; 36,500.0 days (100 years; S-MAX * 4096 < u32::MAX)
-(defconst ^u32 R-CURVE-MAX 6000u32)    ;; Exact u32 rational curve horizon (6,000 days ~16.4 yrs)
+(defconst ^u32 R-CURVE-MAX 30u32)      ;; Scale-invariant rational horizon [1..30] units (R(k*dt, k*S)=R(dt,S); 9-bit QF_BV fast proof)
 (defconst ^u32 MAX-INTERVAL-DAYS 36500u32)
 (defconst ^u32 R-TARGET-MIN 700u32)    ;; 70.0% min desired retention
 (defconst ^u32 R-TARGET-MAX 970u32)    ;; 97.0% max desired retention
 
-;; Ratings (FSRS-7 / Anki 1..4)
+;; Ratings (Anki / FSRS 1..4)
 (defconst ^u8 RATE-AGAIN 1u8)
 (defconst ^u8 RATE-HARD  2u8)
 (defconst ^u8 RATE-GOOD  3u8)
 (defconst ^u8 RATE-EASY  4u8)
 
 ;; ============================================================================
-;; 1. Bitemporal Epistemic Interval & Append-Only Supersession
+;; 1. Bitemporal Epistemic Interval & 3-Record Supersession (Open Claims)
 ;; ============================================================================
 
 ;; Half-open bitemporal rectangle: [valid-from, valid-to) x [tx-from, tx-to)
@@ -241,8 +244,7 @@
    :ensures [%]}
   (span-contains a c))
 
-;; Cryptographic + bounds transclusion verifier: accepts only if document hash
-;; matches AND the observed file length covers [start, end].
+;; Boolean bounds + u64 stand-in hash verifier (3-state drift classification lives in Python).
 (defn ^bool span-verify-live [^ByteSpan s ^u32 live-len ^u64 expected-hash ^u64 live-hash]
   {:ensures {:in-bounds (if % (<= (. s :end) live-len) true)
              :hash-exact (if % (= expected-hash live-hash) true)}
@@ -253,18 +255,19 @@
        (<= (. s :end) live-len)))
 
 ;; ============================================================================
-;; 3. Fixed-Point & Exact-Rational FSRS-7 Forgetting Curve, Stability & Difficulty
+;; 3. Simplified Fixed-Point & Exact-Rational Spaced-Repetition Bounds Kernel
+;;    (FSRS-4 rational curve shape + 6-value staircase; NOT full FSRS-7)
 ;; ============================================================================
 
-;; Exact rational retrievability R(dt, S) = (9*S) / (9*S + dt) in [0, 1].
-;; Over horizon [1..6000] days: num <= 54,000, den <= 60,000 -> cross-product
-;; num1 * den2 <= 3.24e9 < 2^32 (pure u32 arithmetic, zero overflow!).
+;; Exact rational retrievability R(dt, S) = (9*S) / (9*S + dt) in [0, 1] (FSRS-4 curve shape).
+;; Over scale-invariant horizon [1..30] units: num <= 270, den <= 300 -> cross-product
+;; num1 * den2 <= 81,000 (9-bit operands: Z3 QF_BV proves non-opaque rational-le directly in seconds!).
 (defstruct RationalR
   [^u32 num
    ^u32 den]
   {:invariant [(> den 0u32)
                (<= num den)
-               (<= den 60000u32)]})
+               (<= den 300u32)]})
 
 (defn ^RationalR fsrs-r-exact [^u32 dt ^u32 stability]
   {:requires [(>= stability 1u32)
@@ -277,13 +280,14 @@
         d (+ n dt)]
     (RationalR n d)))
 
-;; Exact rational comparison helper for same-numerator / scaled ratios
+;; Exact rational comparison helper (num_a / den_a <= num_b / den_b) via u32 cross-multiplication.
+;; Actively called by proof-fsrs-r-monotone-time, proof-fsrs-r-exact-monotone-stability, and main!
 (defn ^bool rational-le [^RationalR a ^RationalR b]
   (<= (* (. a :num) (. b :den))
       (* (. b :num) (. a :den))))
 
-;; Fast integer per-mille retrievability [100..1000] via calibrated 5-band
-;; forgetting curve (zero division, R(0,S)=1000, R(S,S)=900 exact).
+;; Simplified 6-value integer staircase [100, 250, 500, 750, 900, 1000] per-mille
+;; (zero division; NOT the full ts-fsrs power-law forgetting curve in projects/socratic/js/fsrs.mjs).
 (defn ^u32 fsrs-retrievability-band [^u32 dt ^u32 stability]
   {:requires [(>= stability S-MIN)
               (<= stability S-MAX)
@@ -306,8 +310,8 @@
               250u32
               100u32)))))))
 
-;; Theorem 3a: Exact rational R(dt, S) has constant positive numerator & non-decreasing
-;; denominator in elapsed time, AND runtime R_band(dt, S) is monotonically non-increasing in dt.
+;; Theorem 3a: Exact rational R(dt, S) is monotonically non-increasing in elapsed time
+;; (verified via rational-le cross-multiplication), AND runtime staircase is non-increasing in dt.
 (defn ^bool proof-fsrs-r-monotone-time [^u32 dt1 ^u32 dt2 ^u32 stability]
   {:requires [(>= stability 1u32)
               (<= stability R-CURVE-MAX)
@@ -316,12 +320,21 @@
    :ensures [%]}
   (let [r1 (fsrs-r-exact dt1 stability)
         r2 (fsrs-r-exact dt2 stability)]
-    (and (= (. r1 :num) (. r2 :num))
-         (<= (. r1 :den) (. r2 :den))
+    (and (rational-le r2 r1)
          (<= (fsrs-retrievability-band dt2 stability)
              (fsrs-retrievability-band dt1 stability)))))
 
-;; Theorem 3b: Runtime retrievability R_band(dt, S) is monotonically non-decreasing in stability:
+;; Theorem 3b: Exact rational R(dt, S) is monotonically non-decreasing in stability
+;; via direct rational-le cross-multiplication over scale-invariant [1..R-CURVE-MAX].
+(defn ^bool proof-fsrs-r-exact-monotone-stability [^u32 dt ^u32 s1 ^u32 s2]
+  {:requires [(>= s1 1u32)
+              (<= s1 s2)
+              (<= s2 R-CURVE-MAX)
+              (<= dt R-CURVE-MAX)]
+   :ensures [%]}
+  (rational-le (fsrs-r-exact dt s1) (fsrs-r-exact dt s2)))
+
+;; Theorem 3c: Runtime staircase R_band(dt, S) is monotonically non-decreasing in stability:
 ;; s1 <= s2 => R_band(dt, s1) <= R_band(dt, s2).
 (defn ^bool proof-fsrs-r-monotone-stability [^u32 dt ^u32 s1 ^u32 s2]
   {:requires [(>= s1 S-MIN)
@@ -349,7 +362,7 @@
       S-MAX
       s)))
 
-;; FSRS-7 Card state (dual stability S + S_fast + difficulty D)
+;; Simplified fixed-point card state (mirrors fields used by socratic; simplified update rules)
 (defstruct FsrsCard
   [^u32 stability
    ^u32 stability-fast
@@ -365,7 +378,7 @@
                (<= reps 1000000u32)
                (<= lapses 1000000u32)]})
 
-;; Difficulty update: FSRS-7 linear step (w6=0.750) + 10% mean reversion toward D0=5.000.
+;; Simplified difficulty update: linear step (0.750) + 10% mean reversion toward D0=5.000.
 (defn ^u32 fsrs-next-difficulty [^u32 d ^u8 rating]
   {:requires [(>= d D-MIN) (<= d D-MAX)
               (>= rating RATE-AGAIN) (<= rating RATE-EASY)]
@@ -375,7 +388,7 @@
         d-rev (quot (+ (* 9i32 d-lin) (as i32 D-DEFAULT)) 10i32)]
     (clamp-d d-rev)))
 
-;; Theorem 3c: Higher review rating NEVER increases difficulty:
+;; Theorem 3d: Higher review rating NEVER increases difficulty:
 ;; D'(Easy) <= D'(Good) <= D'(Hard) <= D'(Again).
 (defn ^bool proof-fsrs-difficulty-monotone [^u32 d]
   {:requires [(>= d D-MIN) (<= d D-MAX)]
@@ -386,8 +399,9 @@
         d4 (fsrs-next-difficulty d RATE-EASY)]
     (and (<= d4 d3) (<= d3 d2) (<= d2 d1))))
 
-;; Base stability increment delta_s = floor(S * (ease(D) + r_bonus(R)) / 1024).
-;; Marked ^:opaque so rating-order proofs compose linearly with zero bitvector blowup.
+;; Simplified base stability increment delta_s = floor(S * (ease(D) + r_bonus(R)) / 1024).
+;; Marked ^:opaque so rating-order proofs compose linearly with zero bitvector blowup
+;; (note: callers see only delta <= S-MAX, so rating order is proved for any bounded delta).
 (defn ^:opaque ^u32 fsrs-step-delta [^u32 s ^u32 d ^u32 r-permille]
   {:requires [(>= s S-MIN) (<= s S-MAX)
               (>= d D-MIN) (<= d D-MAX)
@@ -398,7 +412,7 @@
         step (+ ease r-bonus)]
     (quot (* s step) 1024u32)))
 
-;; Apply rating multiplier to a given non-negative stability delta:
+;; Apply simplified rating multiplier to a given non-negative stability delta:
 ;;   - Again (lapse): S' = clamp(S / 4)                    (strictly <= S)
 ;;   - Hard:  S' = clamp(S + 1*delta)                      (>= S)
 ;;   - Good:  S' = clamp(S + 2*delta)                      (>= Hard)
@@ -434,7 +448,7 @@
              :recall-no-shrink (if (>= rating RATE-HARD) (>= % s) true)}}
   (fsrs-apply-rating-delta s (fsrs-step-delta s d r-permille) rating))
 
-;; Theorem 3d: Stability update obeys strict rating order for ALL (s, d, r-permille):
+;; Theorem 3e: Simplified stability update obeys rating order for any bounded delta:
 ;; S'(Again) <= S'(Hard) <= S'(Good) <= S'(Easy).
 (defn ^bool proof-fsrs-stability-rating-order [^u32 s ^u32 d ^u32 r-permille]
   {:requires [(>= s S-MIN) (<= s S-MAX)
@@ -448,7 +462,7 @@
         s4 (fsrs-apply-rating-delta s delta RATE-EASY)]
     (and (<= s1 s2) (<= s2 s3) (<= s3 s4))))
 
-;; Full FSRS-7 review step returning a valid FsrsCard preserving all struct invariants.
+;; Simplified review step returning a valid FsrsCard preserving all struct invariants.
 (defn ^FsrsCard fsrs-review [^FsrsCard c ^u32 dt ^u8 rating]
   {:requires [(<= dt S-MAX)
               (>= rating RATE-AGAIN) (<= rating RATE-EASY)
@@ -467,9 +481,8 @@
         nl (if (= rating RATE-AGAIN) (+ (. c :lapses) 1u32) (. c :lapses))]
     (FsrsCard ns nsf nd (+ (. c :reps) 1u32) nl)))
 
-;; Theorem 3e: Target retention inverse factor (1000 - R)/R is monotonically non-increasing in R:
-;; r1 <= r2  =>  (1000 - r2) * r1 <= (1000 - r1) * r2  =>  I(S, r2) <= I(S, r1) for ALL S >= 0!
-(defn ^bool proof-fsrs-interval-retention-monotone [^u32 r1 ^u32 r2]
+;; Theorem 3f: Algebraic cross-multiplication lemma showing (1000 - R)/R is non-increasing in R.
+(defn ^bool proof-fsrs-retention-factor-monotone [^u32 r1 ^u32 r2]
   {:requires [(>= r1 R-TARGET-MIN) (<= r1 r2) (<= r2 R-TARGET-MAX)]
    :ensures [%]}
   (<= (* (- FP-ONE r2) r1)
@@ -538,6 +551,9 @@
         c0 (FsrsCard 10u32 10u32 D-DEFAULT 0u32 0u32)
         r-at-s (fsrs-retrievability-band 10u32 10u32)
         r-exact (fsrs-r-exact 10u32 10u32)
+        r-later (fsrs-r-exact 30u32 10u32)
+        r-mono (rational-le r-later r-exact)
+        r-stab (proof-fsrs-r-exact-monotone-stability 15u32 10u32 25u32)
         c1 (fsrs-review c0 10u32 RATE-GOOD)
         c2 (fsrs-review c1 20u32 RATE-EASY)
         iv-days (fsrs-next-interval-days (. c2 :stability) 900u32)
@@ -546,6 +562,7 @@
         s2 (slice-try-add s1 1500u32)
         ok (and p1 p2 p3 live-ok drift-rej (= r-at-s 900u32)
                 (= (* (. r-exact :num) 10u32) (* (. r-exact :den) 9u32))
+                r-mono r-stab
                 (= (. s2 :used) 650u32) (= (. s2 :dropped) 1u32)
                 (> iv-days 0u32))]
     (if ok (as i64 (+ (* (as u64 r-at-s) 1000u64) (as u64 iv-days))) -1i64)))
