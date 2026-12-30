@@ -65,6 +65,7 @@ pub const OutBuf = struct {
 pub const Client = struct {
     fd: posix.fd_t = -1,
     gen: u32 = 0,
+    seq: u64 = 0,
     subscriber: bool = false,
     eof: bool = false,
     closing: bool = false,
@@ -97,6 +98,7 @@ pub const IpcServer = struct {
     clients: [limits.ipc_clients_max]Client = @splat(.{}),
     busy: bool = false,
     evicted: u64 = 0,
+    accept_seq: u64 = 0,
 
     pub fn start(self: *IpcServer, path: []const u8) !void {
         const n = @min(path.len, self.path_buf.len - 1);
@@ -191,7 +193,8 @@ pub const IpcServer = struct {
             };
             const cfd = sys.accept(self.listen_fd, null, null, posix.SOCK.NONBLOCK | posix.SOCK.CLOEXEC) catch return;
             const gen = slot.gen +% 1;
-            slot.* = .{ .fd = cfd, .gen = gen, .last_active_ms = now_ms };
+            self.accept_seq +%= 1;
+            slot.* = .{ .fd = cfd, .gen = gen, .seq = self.accept_seq, .last_active_ms = now_ms };
         }
     }
 
@@ -256,7 +259,18 @@ pub const IpcServer = struct {
         now_ms: i64,
     ) void {
         self.busy = false;
-        for (&self.clients, 0..) |*cl, idx| {
+        // Serve in accept order: slot order would let a newer connection in a low slot overtake an older one.
+        var order: [limits.ipc_clients_max]u8 = undefined;
+        var n_live: usize = 0;
+        for (&self.clients, 0..) |*c, i| {
+            if (c.fd < 0) continue;
+            var j = n_live;
+            while (j > 0 and self.clients[order[j - 1]].seq > c.seq) : (j -= 1) order[j] = order[j - 1];
+            order[j] = @intCast(i);
+            n_live += 1;
+        }
+        for (order[0..n_live]) |idx| {
+            const cl = &self.clients[idx];
             if (cl.fd < 0) continue;
             if (cl.subscriber and cl.dropped_events > 0) queueEvent(cl, "");
             const wrote = cl.out.flush(cl.fd) catch {

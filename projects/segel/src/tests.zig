@@ -3075,6 +3075,46 @@ test "PBT: IPC OutBuf append/flush/compact/realloc and Full atomicity" {
     try std.testing.expect(reach_partial > 0);
 }
 
+test "PBT: IPC serves waiting clients in accept order whatever slots they hold" {
+    const cfg = TestCfg.init("ipc-accept-order", "SEGEL_IPC_SEED", 0x1bc0_0003, "SEGEL_IPC_CASES", 100);
+    var prng = std.Random.DefaultPrng.init(cfg.seed);
+    const rnd = prng.random();
+    for (0..cfg.cases) |case| {
+        errdefer cfg.noteFail(case);
+        var srv = ipc_mod.IpcServer{};
+        defer srv.stop();
+        const n = rnd.intRangeAtMost(usize, 2, 8);
+        var slots: [limits.ipc_clients_max]usize = undefined;
+        for (&slots, 0..) |*s, i| s.* = i;
+        rnd.shuffle(usize, &slots);
+        var peers: [8]std.posix.fd_t = undefined;
+        // Client k was accepted k-th (seq k+1) but sits in a random slot.
+        for (0..n) |k| {
+            var fds: [2]std.posix.fd_t = undefined;
+            try std.testing.expectEqual(@as(usize, 0), std.os.linux.socketpair(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.NONBLOCK, 0, &fds));
+            srv.clients[slots[k]] = .{ .fd = fds[0], .gen = 1, .seq = k + 1 };
+            peers[k] = fds[1];
+            var b: [16]u8 = undefined;
+            const msg = try std.fmt.bufPrint(&b, "{d}\n", .{k});
+            _ = try sys.send(fds[1], msg);
+        }
+        defer for (peers[0..n]) |fd| sys.close(fd);
+        const Seen = struct {
+            order: [8]usize = undefined,
+            len: usize = 0,
+            fn onLine(self: *@This(), _: u64, line: []const u8) bool {
+                self.order[self.len] = std.fmt.parseInt(usize, line, 10) catch unreachable;
+                self.len += 1;
+                return true;
+            }
+        };
+        var seen = Seen{};
+        srv.drainClients(&seen, Seen.onLine, 0);
+        try std.testing.expectEqual(n, seen.len);
+        for (seen.order[0..n], 0..) |got, k| try std.testing.expectEqual(k, got);
+    }
+}
+
 test "PBT: IPC framing around 64KB boundary, EOF half-close, backpressure, subscriber overflow, ticket wrap" {
     const cfg = TestCfg.init("ipc-framing", "SEGEL_IPC_SEED", 0x1bc0_0002, "SEGEL_IPC_CASES", 40);
     var prng = std.Random.DefaultPrng.init(cfg.seed);
