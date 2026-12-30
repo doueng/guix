@@ -7,6 +7,7 @@
             [malm.check :as c]
             [malm.core :as m]
             [malm.emit :as e]
+            [malm.equiv :as equiv]
             [malm.facts :as facts]
             [malm.glsl :as glsl]
             [malm.hotswap :as hs]
@@ -19,7 +20,7 @@
 (def modes {"safe" "ReleaseSafe" "fast" "ReleaseFast" "small" "ReleaseSmall" "debug" "Debug"})
 
 (defn usage []
-  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] [--codegen] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] | malm build FILE [-o OUT] [--mode safe|fast|small] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit[-module] FILE [-o OUT] [--rt|--shared-rt IMPORT] [--fmt] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit-rt [-o OUT]")
+  (println "usage: malm check|emit|run|verify|pbt|quint|expand FILE [--edn] | malm verify FILE [--only PREFIX] [--rlimit N] [--fail-on-unknown] [--manifest] [--manifest-out OUT] [--expect-manifest IN] | malm equiv OLD.malm OLD_FN NEW.malm NEW_FN [--mode refine|strict] [--allow-contract-drop] [--rlimit N] [--unroll N] [--slice-max N] [--timeout-ms N] [--dump-smt [PATH]] [--edn] | malm emit-quint FILE [-o OUT] | malm emit-dylib FILE [-o OUT] [--seq N] | malm swap|watch FILE [-o OUT] [--mode safe|fast|debug] [--host segel|tern] [--slot NAME] [--expect-hash HEX] [--skip-verify] [--edn] | malm map FILE [--with-verify] [--codegen] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] | malm build FILE [-o OUT] [--mode safe|fast|small] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit[-module] FILE [-o OUT] [--rt|--shared-rt IMPORT] [--fmt] [--mode safe|fast|small|debug] [--facts[=]OUT] [--emit-facts] [--edn] | malm emit-rt [-o OUT]")
   2)
 
 (defn options
@@ -522,10 +523,10 @@
         :else (usage)))
 
 (defn normalize-eq-flags
-  "Expand --facts=PATH and --facts-sock=PATH and --mode=M into two-arg pairs."
+  "Expand --KEY=VAL pairs for flags that accept values."
   [args]
   (vec (mapcat (fn [a]
-                 (if-let [[_ k v] (and (string? a) (re-matches #"(--(?:facts|facts-sock|mode))=(.*)" a))]
+                 (if-let [[_ k v] (and (string? a) (re-matches #"(--(?:facts|facts-sock|mode|rlimit|unroll|slice-max|timeout-ms|dump-smt))=(.*)" a))]
                    [k v]
                    [a]))
                args)))
@@ -539,9 +540,95 @@
           (= "-I" (first as)) (when (second as) (recur (drop 2 as) (conj dirs (second as)) rest))
           :else (recur (next as) dirs (conj rest (first as))))))
 
+(defn equiv-options
+  "Parse options after OLD.malm OLD_FN NEW.malm NEW_FN, or nil on invalid flags."
+  [args]
+  (let [pos-int (fn [s] (when-let [n (and (string? s) (parse-long s))] (when (pos? n) n)))]
+    (loop [xs args opts {} seen #{}]
+      (if-let [x (first xs)]
+        (when-not (seen x)
+          (case x
+            "--mode"
+            (when-let [v (second xs)]
+              (when (#{"refine" "strict"} v)
+                (recur (nnext xs) (assoc opts :mode (keyword v)) (conj seen x))))
+
+            ("--rlimit" "--unroll" "--slice-max" "--timeout-ms")
+            (when-let [n (pos-int (second xs))]
+              (recur (nnext xs) (assoc opts (keyword (subs x 2)) n) (conj seen x)))
+
+            "--allow-contract-drop"
+            (recur (rest xs) (assoc opts :allow-contract-drop true) (conj seen x))
+
+            "--edn"
+            (recur (rest xs) (assoc opts :edn true) (conj seen x))
+
+            "--dump-smt"
+            (let [nxt (second xs)]
+              (if (and (string? nxt) (not (str/blank? nxt)) (not (str/starts-with? nxt "--")))
+                (recur (nnext xs) (assoc opts :dump-smt nxt) (conj seen x))
+                (recur (rest xs) (assoc opts :dump-smt true) (conj seen x))))
+
+            nil))
+        opts))))
+
+(defn run-equiv
+  "malm equiv OLD.malm OLD_FN NEW.malm NEW_FN [opts]."
+  [raw-args]
+  (let [[includes args] (split-includes (normalize-eq-flags raw-args))]
+    (if (or (nil? args) (< (count args) 4) (some str/blank? (take 4 args)))
+      (usage)
+      (let [[old-f old-fn new-f new-fn & opt-args] args]
+        (if-let [opts (equiv-options opt-args)]
+          (let [edn? (boolean (:edn opts))
+                [code res]
+                (binding [*edn* edn? c/*include-dirs* includes]
+                  (cond
+                    (not (fs/regular-file? old-f))
+                    (do (when-not edn? (binding [*out* *err*] (println (str "file not found: " old-f))))
+                        [2 {:status :error :unconditional? false :old-file old-f :new-file new-f
+                            :reason (str "file not found: " old-f)}])
+
+                    (not (fs/regular-file? new-f))
+                    (do (when-not edn? (binding [*out* *err*] (println (str "file not found: " new-f))))
+                        [2 {:status :error :unconditional? false :old-file old-f :new-file new-f
+                            :reason (str "file not found: " new-f)}])
+
+                    :else
+                    (let [old-s (slurp old-f)
+                          new-s (slurp new-f)]
+                      (try
+                        (let [r (-> (equiv/prove-equiv
+                                     old-s old-fn new-s new-fn
+                                     (assoc (dissoc opts :edn)
+                                            :old-dir (file-dir old-f)
+                                            :new-dir (file-dir new-f)))
+                                    (assoc :old-file old-f :new-file new-f))]
+                          (when-not edn?
+                            (println (equiv/format-human r))
+                            (when (and (true? (:dump-smt opts)) (:smt r))
+                              (print (:smt r))
+                              (flush)))
+                          [(equiv/exit-code r) r])
+                        (catch clojure.lang.ExceptionInfo x
+                          (if (:malm/error (ex-data x))
+                            (let [[ef es] (if (= :new (:equiv/side (ex-data x))) [new-f new-s] [old-f old-s])]
+                              (when-not edn? (binding [*out* *err*] (println (m/explain ef es x))))
+                              [2 {:status :error :ok false :file ef :errors (m/errors ef es x)}])
+                            (throw x)))))))]
+            (when edn? (prn res))
+            code)
+          (usage))))))
+
 (defn -main [& [cmd file & args0]]
-  (if (= cmd "emit-rt")
+  (cond
+    (= cmd "emit-rt")
     (emit-rt (remove nil? (cons file args0)))
+
+    (= cmd "equiv")
+    (run-equiv (remove nil? (cons file args0)))
+
+    :else
     (let [[includes args] (split-includes (normalize-eq-flags args0))
           flags (set (filter flag-words args))
           more (vec (remove flag-words args))

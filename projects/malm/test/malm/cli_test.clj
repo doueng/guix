@@ -17,6 +17,12 @@
    ["verify" "f.malm" "--rlimit"] ["verify" "f.malm" "--rlimit" "0"] ["verify" "f.malm" "--rlimit" "-5"]
    ["verify" "f.malm" "--rlimit" "abc"] ["check" "f.malm" "--fail-on-unknown"]
    ["verify" "f.malm" "--manifest-out"] ["verify" "f.malm" "--expect-manifest"]
+   ["equiv"] ["equiv" "f.malm" "main"] ["equiv" "f.malm" "main" "f.malm"]
+   ["equiv" "f.malm" "main" "f.malm" "main" "--mode" "bogus"]
+   ["equiv" "f.malm" "main" "f.malm" "main" "--rlimit" "0"]
+   ["equiv" "f.malm" "main" "f.malm" "main" "--rlimit" "abc"]
+   ["equiv" "f.malm" "main" "f.malm" "main" "--edn" "--edn"]
+   ["equiv" "f.malm" "main" "f.malm" "main" "--unknown-flag"]
    ["emit-rt" "x"] ["run" "f.malm" "--fmt"] ["run" "f.malm" "-I"]])
 
 (defn tmp [name src]

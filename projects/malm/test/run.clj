@@ -1,5 +1,5 @@
 (require 'malm.scratch)
-(require 'malm.read-test 'malm.surface-test 'malm.errors-test 'malm.cli-test 'malm.module-test 'malm.examples-test 'malm.verify-test 'malm.rattle-features-test 'malm.m4-test 'malm.verify-diff-test 'malm.p1-test 'malm.quint-export-test 'malm.gates-test 'malm.hotswap-test 'malm.glsl-test 'malm.snabb-bridge-test 'malm.site-test 'malm.diff-test)
+(require 'malm.read-test 'malm.surface-test 'malm.errors-test 'malm.cli-test 'malm.module-test 'malm.examples-test 'malm.verify-test 'malm.equiv-test 'malm.rattle-features-test 'malm.m4-test 'malm.verify-diff-test 'malm.p1-test 'malm.quint-export-test 'malm.gates-test 'malm.hotswap-test 'malm.glsl-test 'malm.snabb-bridge-test 'malm.site-test 'malm.diff-test)
 
 (let [results [(malm.read-test/-main)
                (malm.surface-test/-main)
@@ -8,6 +8,7 @@
                (malm.module-test/-main)
                (malm.examples-test/-main)
                (malm.verify-test/-main)
+               (malm.equiv-test/-main)
                (malm.rattle-features-test/-main)
                (malm.m4-test/-main)
                (malm.verify-diff-test/-main)

@@ -53,6 +53,7 @@ MALM_MEDIUM_NAMESPACES = [
     "module_test",
     "examples_test",
     "facts_test",
+    "equiv_test",
     "rattle_features_test",
     "m4_test",
     "hotswap_test",
@@ -113,6 +114,17 @@ snabb_test(
 ]
 
 snabb_only_test()
+
+snabb_test(
+    name = "malm_equiv_bench",
+    main = "test/equiv_bench.bb",
+    chdir = "projects/malm",
+    size = "large",
+    deps = [":malm_lib"],
+    data = MALM_TEST_DATA + ["test/equiv_bench.bb"],
+    env = MALM_TEST_ENV,
+    tags = ["malm", "manual"],
+)
 
 snabb_test(
     name = "malm_soak_test",
