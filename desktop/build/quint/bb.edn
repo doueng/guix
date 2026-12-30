@@ -1,5 +1,9 @@
 {:paths ["src" "test"]
- :tasks {test {:doc "quint.core against a fixture spec: typecheck, test, run and TLC, about 40 s."
-               :task (let [{:keys [fail error]} (do (require 'clojure.test 'quint.core-test)
-                                                    (clojure.test/run-tests 'quint.core-test))]
-                       (System/exit (if (zero? (+ fail error)) 0 1)))}}}
+ :tasks {test {:doc "quint.core and quint.view against fixture specs: typecheck, test, run, TLC and view projection, about 40 s."
+               :task (let [{:keys [fail error]} (do (require 'clojure.test 'quint.core-test 'quint.view-test)
+                                                    (clojure.test/run-tests 'quint.core-test 'quint.view-test))]
+                       (System/exit (if (zero? (+ fail error)) 0 1)))}
+         test:view {:doc "Fast semantic view and Mermaid statechart projection tests (<1 s)."
+                    :task (let [{:keys [fail error]} (do (require 'clojure.test 'quint.view-test)
+                                                         (clojure.test/run-tests 'quint.view-test))]
+                            (System/exit (if (zero? (+ fail error)) 0 1)))}}}

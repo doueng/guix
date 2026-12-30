@@ -3,7 +3,8 @@
   (:require [babashka.fs :as fs]
             [clojure.edn :as edn]
             [clojure.string :as str]
-            [quint.core :as quint]))
+            [quint.core :as quint]
+            [quint.view :as view]))
 
 (defn models
   [dir only]
@@ -62,12 +63,45 @@
                            (when-not (:ok? r) [(or (:out r) "")])
                            (when (:trace r) [(pr-str (:trace r))])))))
 
+(defn- parse-args
+  [args]
+  (loop [[a & more] args opts {:flags #{} :only []}]
+    (cond
+      (nil? a) opts
+      (= "--view" a) (recur (rest more) (assoc opts :view (first more)))
+      (= "--chart" a) (recur (rest more) (assoc opts :chart (first more)))
+      (str/starts-with? a "--") (recur more (update opts :flags conj a))
+      :else (recur more (update opts :only conj a)))))
+
 (defn -main
   [dir & args]
-  (let [flags (set (filter #(str/starts-with? % "--") args))
-        ms (models dir (remove #(str/starts-with? % "--") args))
-        report! (fn [results] (doseq [r results l (:report r)] (println l)) results)
+  (let [{:keys [flags only view chart]} (parse-args args)
+        v (when view (view/load-view view))
+        ms (models dir only)
+        report! (fn [results]
+                  (doseq [r results]
+                    (doseq [l (:report r)] (println l))
+                    (when (and v (:trace r))
+                      (println (view/render-trace v (:trace r) :rule (:rule r)))))
+                  results)
         results (concat (when-not (flags "--mc") (report! (quick ms)))
                         (when-not (flags "--quick")
                           (doall (map #(first (report! [%])) (model-check (filter #(seq (concat (:invariants %) (:properties %))) ms))))))]
+    (when (and v chart)
+      (let [fail-traces (concat (keep :trace results)
+                                (for [r results [_ tr] (:traces r)] tr))
+            sampled (mapcat (fn [{:keys [path main]}] (quint/sample-traces path main)) ms)
+            traces (concat sampled fail-traces)
+            broken (reduce (fn [acc r]
+                             (if (and (not (:ok? r)) (:trace r) (:rule r))
+                               (let [sts (if (map? (:trace r)) (:states (:trace r)) (:trace r))]
+                                 (if-let [last-st (last sts)]
+                                   (update acc last-st (fnil conj #{}) (:rule r))
+                                   acc))
+                               acc))
+                           {} results)
+            {:keys [mermaid warnings]} (view/render-mermaid v traces :broken broken)]
+        (spit chart mermaid)
+        (println (str "chart written: " chart))
+        (doseq [w warnings] (println (str "  warn: " w)))))
     (System/exit (if (every? :ok? results) 0 1))))

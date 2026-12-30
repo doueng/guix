@@ -146,6 +146,18 @@
       (= :violation status) (assoc :trace (some-> (files "--out-itf") itf-trace))
       (= :error status) (assoc :errors (or (some-> (files "--out") errors not-empty) [{:message out}])))))
 
+(defn sample-traces
+  "Sample N-TRACES random traces via `quint run` for statechart rendering."
+  [file main & {:keys [n-traces max-steps seed] :or {n-traces 12 max-steps 30 seed "0x1"}}]
+  (let [{:keys [files]} (quint! ["run" (str (fs/absolutize file))
+                                 "--main" main "--seed" seed
+                                 "--max-samples" (str (max 50 (* 4 n-traces)))
+                                 "--max-steps" (str max-steps)
+                                 "--n-traces" (str n-traces)]
+                                :files {"--out-itf" "trace_{seq}.itf.json"})
+        itfs (files "--out-itf")]
+    (mapv (comp itf-trace val) (sort-by key itfs))))
+
 (defn verify
   "quint verify FILE through Apalache, a bounded symbolic check, with OPTS
   such as {:main :invariant :max-steps}: {:ok? :trace :out}. Each call
