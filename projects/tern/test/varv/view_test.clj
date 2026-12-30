@@ -488,20 +488,27 @@
                             :label "G4·I2" :text "Which draft wins?" :blocking-count 2}
                            {:kind :ask :ask-kind :review :glyph "◆" :id "a2" :thread "T5"
                             :label "G2·I4" :text "Review split" :blocking-count 0
+                            :diff-stat {:files 1 :adds 37 :dels 4 :total 41 :summary "+37 −4"}
                             :gates [{:name "check" :status :pass} {:name "verify" :status :pass} {:name "review" :status :unknown}]}]
                :running [{:kind :running :thread "T9" :label "loose" :phase :verify :note "bazel test"}]
                :ready [{:kind :ready :id "f9" :label "loose" :title "Tidy stale suites" :by "Desk" :severity :low :blocking-count 0}]
                :done-unread [{:kind :done-unread :thread "T1" :label "G4·I1" :title "cache the shell" :landed "wr3qpl0x"}]}
         m (v/map-lines queue "G4" 32)
-        q (v/queue-lines queue 64 {})
+        q (v/queue-lines queue 64 {:loose-rows [{:id "T8" :title "quiet" :status :quiet}]})
         calm-q (v/queue-lines (assoc queue :needs-you [] :calm? true :calm-line "Nothing needs you. 1 running.") 64 {})
-        gp (v/goal-doc-page (first (:goals queue)) 64)]
+        gp (v/goal-doc-page (first (:goals queue)) 64)
+        paused-page (v/thread-doc-page {:section :working :row {:id "T7" :title "popup" :line "paused until 04:24, 5-hour limit" :worker "W7"} :progress []} 64)
+        meta-idx (first (keep-indexed #(when (str/includes? %2 "+37 −4") %1) (:lines q)))]
     (is (some #(str/includes? % "◉ Desk idle") (:lines m)))
     (is (some #(str/includes? % "G4 Phone page works offline") (:lines m)))
     (is (some #(str/includes? % "Loose · 2") (:lines m)))
     (is (some #(str/includes? % "[blocks 2]") (:lines q)))
-    (is (some #(str/includes? % "gates: check ✓ verify ✓ review ?") (:lines q)))
+    (is (some #(str/includes? % "+37 −4 · check ✓ verify ✓ review ?") (:lines q)))
+    (is (nil? (nth (:ids q) meta-idx)) "gate/diff subline must not duplicate selectable row id")
+    (is (some #(= [:archived 1 nil "1 loose / quiet"] %) (:doc q)) "loose fold carries its own label")
     (is (some #(str/includes? % "Nothing needs you. 1 running.") (:lines calm-q)))
+    (is (some #(str/includes? % "Worker paused (u resumes)") (:lines paused-page)))
+    (is (some #(str/includes? % "u resume") (:lines paused-page)))
     (is (some #(str/includes? % "** NOW") (:lines gp)))
     (is (some #(str/includes? % "** NEXT") (:lines gp)))
     (is (some #(str/includes? % "after I2") (:lines gp)))))

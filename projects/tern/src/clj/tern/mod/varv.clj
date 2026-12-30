@@ -204,8 +204,10 @@
           events (:events t)
           progress (if (some? events) (format-progress id events) (fetch-progress id))]
       {:id id :final (:final t) :final-from (:final-from t) :progress progress
-       :gates (:gates t) :unmet-after (:unmet-after t) :blocks (:blocks t)
-       :goal (:goal t) :item-key (:item-key t)})))
+       :asks (:asks t)
+       :gates (:gates t) :unmet-after (:unmet-after t) :unmet-after-labels (:unmet-after-labels t)
+       :blocks (:blocks t) :blocks-labels (:blocks-labels t)
+       :goal (:goal t) :item-key (:item-key t) :goal-title (:goal-title t)})))
 
 (defn text-cols-of
   [w]
@@ -226,7 +228,7 @@
   (if (seq lines)
     (let [keys (set (map :key (v/outline lines)))
           new (remove (:seen-keys st) keys)
-          defaults (when (seq new) (v/default-folds lines (= :split (:view st))))]
+          defaults (when (seq new) (v/default-folds lines (boolean (#{:split :three-col} (:view st)))))]
       (if (seq new)
         (-> st
             (update :folds #(into (or % #{}) (filter defaults new)))
@@ -242,12 +244,17 @@
   [{:keys [threads-by-id details]} id]
   (when-let [{:keys [section row latest]} (get threads-by-id id)]
     (let [d (get details id)
+          ask-ds (into {} (keep #(when (:diff-stat %) [(:id %) (:diff-stat %)]) (:asks d)))
           row (cond-> row
+                (seq ask-ds) (update :asks (fn [as] (mapv #(if-let [ds (get ask-ds (:id %))] (assoc % :diff-stat ds) %) as)))
                 (:gates d) (assoc :gates (:gates d))
                 (:unmet-after d) (assoc :unmet-after (:unmet-after d))
+                (:unmet-after-labels d) (assoc :unmet-after-labels (:unmet-after-labels d))
                 (:blocks d) (assoc :blocks (:blocks d))
+                (:blocks-labels d) (assoc :blocks-labels (:blocks-labels d))
                 (:goal d) (assoc :goal (:goal d))
-                (:item-key d) (assoc :item-key (:item-key d)))
+                (:item-key d) (assoc :item-key (:item-key d))
+                (:goal-title d) (assoc :goal-title (:goal-title d)))
           merged (cond
                    (string? (:final row)) row
                    (:loaded? d) (if-not (str/blank? (:final d))
@@ -336,7 +343,7 @@
 (defn draw-map! []
   (when (or (window-of map-buf) (current? map-buf))
     (let [{:keys [sections selected-goal loaded?]} @inbox
-          w (or (some-> (window-of map-buf) :w) (:map-cols @config))
+          w (or (some-> (window-of map-buf) :w) (:map-cols @config) 26)
           q (:queue sections)
           {:keys [lines targets] doc-rows :doc}
           (if (and (not loaded?) (nil? q))
@@ -346,7 +353,7 @@
       (show! map-buf (str/join "\n" lines) "org" :glass true :doc (when doc-rows (doc/list-blocks doc-rows))))))
 
 (defn draw-list! []
-  (let [{:keys [sections selected show-archived show-loose loaded?]} @inbox
+  (let [{:keys [sections selected selected-entry detail-mode show-archived show-loose loaded?]} @inbox
         w (or (some-> (window-of list-buf) :w) 60)
         q (:queue sections)
         use-queue? (and q (or (window-of map-buf) (= :three-col (:view @inbox))))
@@ -362,11 +369,12 @@
                                                :show-loose show-loose :loose-rows loose}))
           :else
           (assoc (v/list-lines (map #(assoc % :age (or (age (:updated-at %)) "")) (rows sections)) (max 30 (- w 2)) show-archived)
-                 :entries nil))]
+                 :entries nil))
+        target-id (if (#{:plan :ready} detail-mode) (:id selected-entry) selected)]
     (swap! inbox assoc :list-ids (vec ids) :queue-entries (vec (or entries (repeat (count ids) nil))))
     (show! list-buf (str/join "\n" lines) "org" :glass true :doc (when rows (doc/list-blocks rows)))
-    (when selected
-      (when-let [i (some (fn [[i id]] (when (= id selected) i)) (map-indexed vector ids))]
+    (when target-id
+      (when-let [i (some (fn [[i id]] (when (= id target-id) i)) (map-indexed vector ids))]
         (when (not= i (cursor-line list-buf)) (goto-line! list-buf i))))))
 
 (defn draw-outline! []
@@ -398,7 +406,19 @@
   (when (or (window-of thread-buf) (current? thread-buf)) (draw-thread!)))
 
 (defn rewrap!
-  ([] (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))
+  ([]
+   (let [st @inbox
+         cols (second (tern.core/size))
+         min-cols (or (:three-col-min-cols @config) 110)]
+     (if (and (= :split (:view st))
+              (>= cols min-cols)
+              (nil? (window-of map-buf))
+              (or (window-of thread-buf) (window-of list-buf)))
+       (do (swap! inbox assoc :view :three-col)
+           (layout-three-col!)
+           (redraw!)
+           (refresh!))
+       (when (or (window-of thread-buf) (window-of outline-buf)) (rewrap! (text-cols))))))
   ([cols]
    (let [{raw :raw-lines :as st} @inbox]
      (cond
@@ -458,15 +478,17 @@
           [id (if (= stamp (:stamp d)) d (assoc d :stale? true))])))
 
 (defn- store-detail!
-  [id {:keys [final final-from progress gates unmet-after blocks goal item-key]} stamp]
+  [id {:keys [final final-from progress asks gates unmet-after unmet-after-labels blocks blocks-labels goal item-key goal-title]} stamp]
   (swap! inbox (fn [st]
                  (let [stamp (or stamp (get-in st [:threads-by-id id :stamp]))]
                    (cond-> st
                      (some? progress) (assoc-in [:progress id] progress)
                      (nil? (:raw-lines st))
                      (assoc-in [:details id] {:final final :final-from final-from :stamp stamp
-                                              :gates gates :unmet-after unmet-after :blocks blocks
-                                              :goal goal :item-key item-key
+                                              :asks asks :gates gates
+                                              :unmet-after unmet-after :unmet-after-labels unmet-after-labels
+                                              :blocks blocks :blocks-labels blocks-labels
+                                              :goal goal :item-key item-key :goal-title goal-title
                                               :loaded? true :stale? false})))))
   (when (= id (:selected @inbox))
     (draw-thread!)))
@@ -565,8 +587,13 @@
                                                (and detail-id detail)
                                                (-> (assoc-in [:details detail-id]
                                                              {:final (:final detail) :final-from (:final-from detail)
-                                                              :gates (:gates detail) :unmet-after (:unmet-after detail)
-                                                              :blocks (:blocks detail) :goal (:goal detail) :item-key (:item-key detail)
+                                                              :asks (:asks detail) :gates (:gates detail)
+                                                              :unmet-after (:unmet-after detail)
+                                                              :unmet-after-labels (:unmet-after-labels detail)
+                                                              :blocks (:blocks detail)
+                                                              :blocks-labels (:blocks-labels detail)
+                                                              :goal (:goal detail) :item-key (:item-key detail)
+                                                              :goal-title (:goal-title detail)
                                                               :stamp (or detail-stamp (get-in by-id [detail-id :stamp]))
                                                               :loaded? true :stale? false})
                                                    (cond-> (some? (:progress detail)) (assoc-in [:progress detail-id] (:progress detail)))))
@@ -736,43 +763,61 @@
   (draw-thread!)
   (ensure-detail! id))
 
+(defn- activate-list-entry!
+  [row-id entry]
+  (let [prev-goal (:selected-goal @inbox)
+        next-goal (or (:goal entry)
+                      (get-in @inbox [:threads-by-id row-id :row :goal])
+                      prev-goal)]
+    (cond
+      (= :plan (:kind entry))
+      (do (swap! inbox assoc :detail-mode :plan :selected-entry entry :selected-goal next-goal)
+          (when (not= prev-goal next-goal) (draw-map!))
+          (draw-thread!))
+
+      (= :ready (:kind entry))
+      (do (swap! inbox assoc :detail-mode :ready :selected-entry entry :selected-goal next-goal)
+          (when (not= prev-goal next-goal) (draw-map!))
+          (draw-thread!))
+
+      (and (string? row-id) (str/starts-with? row-id "T"))
+      (do (swap! inbox assoc :selected-entry entry :selected-goal next-goal)
+          (when (not= prev-goal next-goal) (draw-map!))
+          (select! row-id)))))
+
 (defn follow-list!
   []
   (cond
     (current? list-buf)
-    (let [{:keys [thread entry row]} (here)]
-      (cond
-        (= :plan (:kind entry))
-        (when (or (not= :plan (:detail-mode @inbox)) (not= (:id entry) (:id (:selected-entry @inbox))))
-          (swap! inbox assoc :detail-mode :plan :selected-entry entry :selected-goal (:goal entry))
-          (draw-thread!))
-
-        (= :ready (:kind entry))
-        (when (or (not= :ready (:detail-mode @inbox)) (not= (:id entry) (:id (:selected-entry @inbox))))
-          (swap! inbox assoc :detail-mode :ready :selected-entry entry :selected-goal (:goal entry))
-          (draw-thread!))
-
-        (and thread (or (not= thread (:selected @inbox)) (not= :thread (:detail-mode @inbox))))
-        (do (swap! inbox assoc :selected-entry entry :selected-goal (:goal entry))
-            (select! thread))))
+    (let [[l _] (tern.core/line-col)
+          st @inbox]
+      (when (not= l (:last-list-line st))
+        (swap! inbox assoc :last-list-line l)
+        (let [{:keys [row entry]} (here)]
+          (when (or entry (and (string? row) (str/starts-with? row "T")))
+            (activate-list-entry! row entry)))))
 
     (current? map-buf)
-    (let [{:keys [map-target]} (here)]
-      (case (:kind map-target)
-        :goal (when (or (not= :goal (:detail-mode @inbox)) (not= (:id map-target) (:selected-goal @inbox)))
-                (swap! inbox assoc :detail-mode :goal :selected-goal (:id map-target))
-                (draw-map!)
-                (draw-thread!))
-        :item (cond
-                (:thread map-target)
-                (when (or (not= (:thread map-target) (:selected @inbox)) (not= :thread (:detail-mode @inbox)))
-                  (select! (:thread map-target)))
-                :else
-                (let [ready-it (some #(when (= (:id map-target) (:id %)) %) (get-in @inbox [:sections :queue :ready]))]
-                  (when (and ready-it (not= (:id ready-it) (:id (:selected-entry @inbox))))
-                    (swap! inbox assoc :detail-mode :ready :selected-entry ready-it :selected-goal (:goal map-target))
-                    (draw-thread!))))
-        nil))))
+    (let [[l _] (tern.core/line-col)
+          st @inbox]
+      (when (not= l (:last-map-line st))
+        (swap! inbox assoc :last-map-line l)
+        (let [{:keys [map-target]} (here)]
+          (case (:kind map-target)
+            :goal (when (or (not= :goal (:detail-mode st)) (not= (:id map-target) (:selected-goal st)))
+                    (swap! inbox assoc :detail-mode :goal :selected-goal (:id map-target))
+                    (draw-map!)
+                    (draw-thread!))
+            :item (cond
+                    (:thread map-target)
+                    (when (or (not= (:thread map-target) (:selected st)) (not= :thread (:detail-mode st)))
+                      (select! (:thread map-target)))
+                    :else
+                    (let [ready-it (some #(when (= (:id map-target) (:id %)) %) (get-in st [:sections :queue :ready]))]
+                      (when ready-it
+                        (swap! inbox assoc :detail-mode :ready :selected-entry ready-it :selected-goal (:goal map-target))
+                        (draw-thread!))))
+            nil))))))
 
 (defn- stacked
   []
@@ -810,7 +855,7 @@
   (display! thread-buf)
   (t/ex! "vsplit")
   (display! list-buf)
-  (tern.core/split-left-edge! (:map-cols @config))
+  (tern.core/split-left-edge! (or (:map-cols @config) 26))
   (display! map-buf)
   ;; Focus starts in the middle column (QUEUE).
   (when-let [w (window-of list-buf)]
@@ -830,13 +875,15 @@
   (close-transcript!)
   (swap! inbox dissoc :held)
   (let [cols (second (tern.core/size))
-        view (:view @inbox)]
+        view (:view @inbox)
+        min-cols (or (:three-col-min-cols @config) 110)]
     (cond
       (= :outline view)
       (do (t/ex! "only") (show! outline-buf "" "org" :wrap true :glass true) (display! outline-buf))
 
-      (or (= :three-col view) (and (= :split view) (>= cols (:three-col-min-cols @config 110))))
-      (layout-three-col!)
+      (or (= :three-col view) (and (= :split view) (>= cols min-cols)))
+      (do (swap! inbox assoc :view :three-col)
+          (layout-three-col!))
 
       :else
       (layout-split!)))
@@ -880,13 +927,22 @@
           msg)))
 
 (defn- step-list! [n]
-  (let [ids (:list-ids @inbox)
+  (let [st @inbox
+        ids (:list-ids st)
+        entries (:queue-entries st)
         [l _] (tern.core/line-col)
-        nxt (loop [i (+ l n)] (cond (or (< i 0) (>= i (count ids))) l (string? (get ids i)) i :else (recur (+ i n))))
-        id (get ids nxt)]
-    (when (not= nxt l) (goto-line! list-buf nxt))
-    (when (and (string? id) (or (not= nxt l) (not= id (:selected @inbox))))
-      (select! id))))
+        selectable? (fn [x] (or (string? x) (#{:loose :archived} x)))
+        nxt (loop [i (+ l n)]
+              (cond (or (< i 0) (>= i (count ids))) l
+                    (selectable? (get ids i)) i
+                    :else (recur (+ i n))))
+        id (get ids nxt)
+        entry (get entries nxt)]
+    (when (not= nxt l)
+      (goto-line! list-buf nxt)
+      (swap! inbox assoc :last-list-line nxt))
+    (when (or (not= nxt l) (not= id (:selected st)))
+      (activate-list-entry! id entry))))
 
 (defcommand varv-threads-next "Next thread." [] (step-list! 1))
 (defcommand varv-threads-previous "Previous thread." [] (step-list! -1))
@@ -2222,7 +2278,7 @@
   (bind-keys!)
   (t/add-hook! :pair-closed ::panes (fn [owner] (when (and (= :varv owner) (frontend?)) (t/ex! "qa!"))))
   (t/every! ::panes 200 sync-pane!)
-  (t/add-hook! :after-command ::follow follow-list!)
+  (t/add-hook! :after-command ::follow #(follow-list!))
   (t/every! ::follow 150 #(do (follow-list!) (tell-selection!) (rewrap!)))
   (t/add-hook! :after-command ::selection tell-selection!)
   (t/add-hook! :startup ::env start-from-env!)
