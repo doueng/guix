@@ -46,7 +46,7 @@ Fixes land in these places:
 - SCI codemode operations, errors and hints are in `~/projects/pi-sci/` (see its REFERENCE.md). Verify with `./check.sh` there.
 - Global agent guidance is `~/guix/desktop/pi/agent/AGENTS.md`. Pi extensions are in `~/guix/desktop/pi/agent/extensions/`.
 - Repository guidance is the repo's `AGENTS.md` and `.agents/skills/`.
-- Guix, Pi and the vendored pstack principles in `~/projects/varv/principles/` are upstream. Propose those changes. Do not edit vendored files.
+- Guix, Pi and the vendored pstack principles in `~/guix/projects/varv/principles/` are upstream. Propose those changes. Do not edit vendored files.
 
 ## Report
 

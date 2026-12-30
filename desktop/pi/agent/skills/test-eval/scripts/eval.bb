@@ -86,7 +86,7 @@
 (defn qnt-referenced? [root rel all-files]
   (let [base (fs/file-name rel)
         stem (str/replace base #"\.qnt$" "")
-        check-files (filter #(or (re-find #"(checks\.edn|check\.sh|bb\.edn|Makefile|suites\.edn|verify)" %)
+        check-files (filter #(or (re-find #"(checks\.edn|check\.sh|bb\.edn|Makefile|suites\.edn|verify|BUILD\.bazel$)" %)
                                  (str/ends-with? % "_mbt.clj")
                                  (str/ends-with? % "_mbt_test.clj")
                                  (str/ends-with? % ".qnt"))

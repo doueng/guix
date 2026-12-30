@@ -168,16 +168,22 @@
                "</busconfig>\n"))
     config))
 
+(defn store-bin
+  "Resolve BIN from Guix package PKG: PATH first, then any
+  /gnu/store/*-PKG-*/bin/BIN, else `guix build PKG`."
+  [pkg bin]
+  (or (some-> (fs/which bin) str)
+      (some-> (sort (fs/glob "/gnu/store" (str "*-" pkg "-*/bin/" bin))) last str)
+      (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} "guix" "build" pkg)]
+        (when-not (zero? exit)
+          (throw (ex-info (str "cannot locate " bin ": guix build " pkg " failed: " err) {:pkg pkg :bin bin})))
+        (str (last (str/split-lines (str/trim out))) "/bin/" bin))))
+
 (defn dbus-bin
   "Resolve NAME (dbus-daemon or dbus-run-session): PATH first, then any
   /gnu/store/*-dbus-*/bin/NAME, else `guix build dbus`."
   [name]
-  (or (some-> (fs/which name) str)
-      (some-> (sort (fs/glob "/gnu/store" (str "*-dbus-*/bin/" name))) last str)
-      (let [{:keys [exit out err]} (p/shell {:out :string :err :string :continue true} "guix" "build" "dbus")]
-        (when-not (zero? exit)
-          (throw (ex-info (str "cannot locate " name ": guix build dbus failed: " err) {:name name})))
-        (str (last (str/split-lines (str/trim out))) "/bin/" name))))
+  (store-bin "dbus" name))
 
 (defn start-portal-free-dbus!
   "Start a portal-free dbus-daemon listening at DIR/bus with a private

@@ -20,6 +20,8 @@
 
 (def segel-keys
   (let [src (or (System/getenv "SEGEL_KEYS")
+                (when (.exists (java.io.File. "projects/segel/src/clj/segel/keys.clj"))
+                  "projects/segel/src/clj/segel/keys.clj")
                 (str (System/getenv "HOME") "/projects/segel/src/clj/segel/keys.clj"))
         table (partial source-def src)]
     {:keys (set (keys (table 'keycodes))) :mods (set (keys (table 'mod-bits)))

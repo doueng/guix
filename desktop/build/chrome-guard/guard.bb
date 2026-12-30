@@ -20,8 +20,8 @@
    {:name "cookie-autoaccept-e2e" :cmd "cd desktop/build/chrome/cookie-autoaccept && snabb e2e"}
    {:name "chrome-palette" :cmd "node desktop/build/keybindings/chrome-palette-e2e.mjs"}
    {:name "chrome-segel-palette" :cmd "node desktop/build/keybindings/chrome-segel-e2e.mjs"}
-   {:name "jj-e2e" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:jj-e2e"}
-   {:name "varv-perf" :cmd "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb perf"}])
+   {:name "jj-e2e" :cmd "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:jj-e2e"}
+   {:name "varv-perf" :cmd "cd ${VARV_CHECKOUT:-projects/varv} && snabb perf"}])
 
 (def self-tests
   [{:name "segel ctl closing your focused window" :cmd "SEGEL_SOCKET=${CHROME_GUARD_USER_SEGEL:-/tmp/segel.sock} segel ctl '(segel.main/close-focused!)'" :expect :refused}

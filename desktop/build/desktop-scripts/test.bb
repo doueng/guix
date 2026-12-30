@@ -105,7 +105,7 @@
         tala (mk-stub "tala"
                       "#!/usr/bin/env snabb
 (spit (System/getenv \"VOICE_LOG\") (str (pr-str (into [\"tala\"] *command-line-args*)) \"\\n\") :append true)
-(when-let [ms (some-> (System/getenv \"STUB_TALA_SLEEP_MS\") parse-long)] (Thread/sleep ms))
+(when (System/getenv \"STUB_TALA_HOLD\") @(promise))
 ")
         varv (mk-stub "varv"
                       "#!/usr/bin/env snabb
@@ -144,7 +144,7 @@
                   (some #(= "varv" (first %)) cs2))))
     ;; Barge-in test: slow tala is terminated promptly by `voice-os hush`
     (let [slow (p/process {:extra-env (merge {"PATH" (str stubs ":" (System/getenv "PATH"))}
-                                             venv {"STUB_TALA_SLEEP_MS" "15000"})
+                                             venv {"STUB_TALA_HOLD" "1"})
                            :out :string :err :string}
                           "snabb" (str root "/desktop/bin/voice-os") "speak" "Long sentence for barge in test.")
           pid-f (str vdir "/speak.pid")]

@@ -93,4 +93,4 @@ varv super close-vent! '{:id "v12" :status "addressed" :by "commit abc123"}'
 - **Worker looks idle while `:working`:** Run `varv queue` (may be waiting on `heavy.lock` for another Worker's test/build) and check the tail of `messages.jsonl` or `varv super list` for a usage-limit pause.
 - **`:stale` error on `reply!` / `approve!` / `inbox send`:** The Worker opened or updated an ask since you last read the thread. Re-run `varv super thread '{:id "T..."}'` (and `varv inbox clear T...` if a stale draft exists), then re-evaluate before replying.
 - **Landing refused (`:unclear-tip` or `:conflicts`):** The Worker stays running and either resolves conflicts itself or opens an ask naming the heads. Answer the ask with the target commit ID so it can call `(super-done! {:onto "<commit>"})`.
-- **Testing changes to varv itself:** Never run experiments against the live controller; use `snabb test/scratch-stack.bb up` in `~/projects/varv` for a throwaway controller and host.
+- **Testing changes to varv itself:** Never run experiments against the live controller; use `snabb test/scratch-stack.bb up` in `~/guix/projects/varv` for a throwaway controller and host.

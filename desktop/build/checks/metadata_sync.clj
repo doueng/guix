@@ -48,14 +48,6 @@
         :when (and txt (str/includes? txt "github.com/doueng/virke"))]
     (str f ": stale external github.com/doueng/virke pin; use in-repo deps/virke instead")))
 
-(defn malm-rt-parity-problems
-  "Keep utkik's standalone zig/malm_rt.zig byte-identical to projects/virke/src/malm_rt.zig."
-  [root]
-  (let [canonical (slurp-rel root "projects/virke/src/malm_rt.zig")
-        copy (slurp-rel root "projects/utkik/zig/malm_rt.zig")]
-    (when (and canonical copy (not= canonical copy))
-      ["projects/utkik/zig/malm_rt.zig: drifted from canonical projects/virke/src/malm_rt.zig; sync them"])))
-
 (defn zig-version-parity-problems
   "MODULE.bazel zig_version must match pins.lock's zig version."
   [root]
@@ -171,7 +163,6 @@
                (duplicate-sqlite-problems all-files)
                (duplicate-virke-helper-problems root all-files)
                (stale-external-virke-problems root all-files)
-               (malm-rt-parity-problems root)
                (zig-version-parity-problems root)
                (segel-malm-verify-problems root)
                (dendritic-feature-problems root all-files)

@@ -47,7 +47,7 @@
    :checks ["snabb desktop/build/design/gen.bb --check"]}
   {:name "segel osd"
    :paths ["desktop/configs/segel/init.clj"]
-   :checks ["SEGEL_INIT=desktop/configs/segel/init.clj SEGEL_BIN=$(command -v segel) snabb ${SEGEL_DIR:-$HOME/projects/segel}/test/osd_e2e.bb"]}
+   :checks ["SEGEL_INIT=desktop/configs/segel/init.clj SEGEL_BIN=$(command -v segel) snabb ${SEGEL_DIR:-projects/segel}/test/osd_e2e.bb"]}
   {:name "segel bombadil"
    :paths ["desktop/build/segel/bombadil/**" "modules/engstrand/packages/segel.scm" "modules/engstrand/packages/bombadil.scm"]
    :checks ["snabb desktop/build/segel/bombadil/build.bb"]
@@ -216,10 +216,12 @@
           "desktop/bin/test-display --name webdriver --no-unshare -- snabb desktop/build/chrome/ext-reload/webdriver-e2e.bb"]}
   {:name "vimium-cljs"
    :paths ["desktop/build/chrome/vimium-cljs/**"]
-   :lint ["cd desktop/build/chrome/vimium-cljs && snabb test"]}
+   :lint ["cd desktop/build/chrome/vimium-cljs && snabb test"]
+   :slow ["node desktop/build/chrome/vimium-cljs/test/bombadil/run.mjs --time 120"]}
   {:name "cookie-autoaccept"
    :paths ["desktop/build/chrome/cookie-autoaccept/**"]
-   :lint ["cd desktop/build/chrome/cookie-autoaccept && snabb test"]}
+   :lint ["cd desktop/build/chrome/cookie-autoaccept && snabb test"]
+   :slow ["node desktop/build/chrome/cookie-autoaccept/bombadil/run.mjs --time 120"]}
   {:name "chrome extensions"
    :paths ["desktop/build/chrome/vimium-cljs/**" "desktop/build/chrome/cookie-autoaccept/**"
            "desktop/build/chrome/icons/**"]
@@ -420,21 +422,26 @@
    :checks ["snabb infra/cloudflare/guix-substitutes/deploy.bb --dry-run"]}
   {:name "varv tern frontend"
    :paths ["modules/engstrand/packages/tern.scm" "modules/engstrand/features/varv.scm"]
-   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e"]
-   :slow ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:tern-e2e --display && test-display -- snabb test:bombadil --view inbox --frontend tern --time 120"
-          "cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:host-live"]}
+   :checks ["cd ${VARV_CHECKOUT:-projects/varv} && snabb test:tern-e2e"]
+   :slow ["cd ${VARV_CHECKOUT:-projects/varv} && snabb test:tern-e2e --display"
+          "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:bombadil --time 120"
+          "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:agent-page-bombadil --time 60"
+          "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:agent-page-web-bombadil --time 60"
+          "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:term-bombadil --time 90"
+          "projects/tern/test/bombadil/run.sh 60"
+          "cd ${VARV_CHECKOUT:-projects/varv} && snabb test:host-live"]}
   {:name "varv popup"
    :paths ["desktop/bin/varv-popup" "modules/engstrand/packages/tern.scm"]
-   :checks ["cd ${VARV_CHECKOUT:-$HOME/projects/varv} && snabb test:popup-e2e"]}
+   :checks ["cd ${VARV_CHECKOUT:-projects/varv} && snabb test:popup-e2e"]}
   {:name "varv popup started ahead"
    :paths ["desktop/bin/varv-popup" "desktop/configs/segel/init.clj" "desktop/build/varv-popup/warm-latency-e2e.bb"]
    :checks ["snabb desktop/build/varv-popup/warm-latency-e2e.bb"]}
   {:name "popup exit frames"
    :paths ["desktop/build/varv-popup/exit*" "desktop/lib/frame_recorder.clj"]
-   :checks ["bazel build --config=fast //projects/kaj:kaj //projects/tern:tern && KAJ_BIN=$PWD/bazel-bin/projects/kaj/kaj TERN_BIN=$PWD/bazel-bin/projects/tern/tern snabb desktop/build/varv-popup/exit-frames-e2e.bb"]}
+   :checks ["bazel build --config=fast //projects/kaj:kaj //projects/tern:tern && b=$(bazel info --config=fast bazel-bin) && KAJ_BIN=$b/projects/kaj/kaj TERN_BIN=$b/projects/tern/tern snabb desktop/build/varv-popup/exit-frames-e2e.bb"]}
   {:name "region picker frames"
    :paths ["desktop/bin/varv-popup" "desktop/build/varv-popup/**"]
-   :checks ["bazel build --config=fast //projects/segel:segel_soft && VARV_SEGEL=$PWD/bazel-bin/projects/segel/segel_soft snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}
+   :checks ["bazel build --config=fast //projects/segel:segel_soft && b=$(bazel info --config=fast bazel-bin) && VARV_SEGEL=$b/projects/segel/segel_soft snabb desktop/build/varv-popup/picker-frames-e2e.bb"]}
   {:name "pi-sci"
    :paths ["desktop/pi/agent/extensions/**" "desktop/build/checks/pi-sci-shim.bb"]
    :checks ["make build NAME=pi-sci && snabb desktop/build/checks/pi-sci-shim.bb"]}

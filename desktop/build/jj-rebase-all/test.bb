@@ -166,7 +166,7 @@
                         (and (empty? more) (:empty x) (= "" (:desc x)) (seq (:wcs x)) (not ((:wcs x) "default")))))
         pinned? (fn [s] (some :immutable (mapcat g s)))
         {moved true stayed false} (group-by (comp boolean moved?) stacks)
-        blocked (remove #(or (idle? %) (pinned? %)) stayed)
+        blocked (remove pinned? stayed)
         roots (fn [s] (filter #(empty? (set/intersection s (:parents (first (g %))))) s))
         words (fn [r] (map #(-> % (str/replace #"would rebase|rebased" "V") (str/replace #"; undo.*" "")) (str/split-lines (:out r))))
         reach (fn [k n] (when n (swap! hits update k (fnil inc 0))))
@@ -182,7 +182,7 @@
                            [(when-not (= [0 0 0] (map :exit [dry real again])) [:exit (map :err [dry real again])])
                             (when-not (same? line) :trunk-line-touched)
                             (when-not (every? same? stayed) :stack-half-moved)
-                            (when (some #(or (idle? %) (pinned? %)) moved) :moved-what-must-stay)
+                            (when (some pinned? moved) :moved-what-must-stay)
                             (when-not (every? (fn [s] (every? (fn [c] (= (set/intersection s (:parents (first (g c))))
                                                                          (set/intersection s (:parents (first (g2 c))))))
                                                               s))
@@ -206,7 +206,7 @@
     (reach :conflict-stays (seq blocked))
     (reach :conflict-stays-while-others-move (and (seq blocked) (seq moved)))
     (reach :pinned-stays (some pinned? stayed))
-    (reach :idle-workspace-stays (some idle? stayed))
+    (reach :idle-workspace-moves (some idle? moved))
     (reach :unsaved-elsewhere-moves (some (fn [t] (and (not= "default" (:name t)) (some #(% (holder t)) moved))) unsaved))
     (fs/delete-tree (fs/parent dir))
     fails))
@@ -219,7 +219,7 @@
   (let [r (tc/quick-check trials (prop/for-all [c gen-case] (let [p (problems c)] (or (empty? p) (throw (ex-info (pr-str p) {})))))
                           :seed (some-> (System/getenv "PROP_SEED") parse-long))
         missed (remove @hits [:moved :several-moved :merge-joins-roots :conflict-stays :conflict-stays-while-others-move
-                              :pinned-stays :idle-workspace-stays :unsaved-elsewhere-moves :split-trunk])]
+                              :pinned-stays :idle-workspace-moves :unsaved-elsewhere-moves :split-trunk])]
     (println "trials" trials "seed" (:seed r) "reached" (into (sorted-map) @hits))
     (when-not (true? (:result r))
       (println "FAIL shrunk:" (pr-str (first (:smallest (:shrunk r)))))

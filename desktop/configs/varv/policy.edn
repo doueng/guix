@@ -55,6 +55,12 @@
             "oilfm" {:repo "~/guix" :subdir "projects/oilfm"
                      :check "desktop/bin/bazel-runner test --config=fast //projects/oilfm/..." :merge-check "desktop/bin/monorepo-check"
                      :about "oilfm, a GPUI file manager in Rust edited as oil.nvim: core property tests, the vim editor, headless window tests"}
+            "jjui" {:repo "~/guix" :subdir "projects/jjui"
+                    :check "desktop/bin/bazel-runner test --config=fast //projects/jjui/..." :merge-check "desktop/bin/monorepo-check"
+                    :about "jjui, terminal UI for Jujutsu"}
+            "tala" {:repo "~/guix" :subdir "projects/tala"
+                    :check "desktop/bin/bazel-runner test --config=fast //projects/tala/..." :merge-check "desktop/bin/monorepo-check"
+                    :about "tala, local text-to-speech synthesis CLI in Zig"}
             "cljs-platformer" {:repo "~/src/cljs-platformer" :check "./check.sh"
                                :about "Mario-style canvas platformer in ClojureScript and shadow-cljs"}}
  :stale-delivery-minutes 30

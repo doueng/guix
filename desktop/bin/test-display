@@ -6,7 +6,7 @@
             [clojure.string :as str]))
 
 (babashka.classpath/add-classpath (str (fs/path (fs/parent (fs/real-path *file*)) ".." "lib")))
-(require '[session] '[segel-ipc :as segel])
+(require '[session] '[segel-ipc :as segel] '[test-env :as te])
 
 (def usage "usage: test-display [--name N] [--size WxH] [--no-unshare] -- CMD ARG...   run CMD in a throwaway test display
        test-display [--name N] [--size WxH] start               start (or reuse) display N, print its env
@@ -106,26 +106,28 @@ Type with wtype, click with swaymsg 'seat - cursor ...', screenshot with grim.")
 </busconfig>
 "))
 
-(defn dbus-run-session-shim [real config]
+(defn dbus-run-session-shim [real daemon config]
   (str "#!/usr/bin/env snabb
 ;; test-display's dbus-run-session: the session bus has every service but the
 ;; portals, so a test never starts a second document portal (T208).
 (require '[babashka.process :as p])
-(let [args *command-line-args*]
-  (apply p/exec " (pr-str real) "
-         (if (some #(.startsWith ^String % \"--config-file\") args) args (cons " (pr-str (str "--config-file=" config)) " args))))
+(let [args *command-line-args*
+      args (if (some #(.startsWith ^String % \"--config-file\") args) args (cons " (pr-str (str "--config-file=" config)) " args))
+      args (if (or (nil? " (pr-str daemon) ") (some #(.startsWith ^String % \"--dbus-daemon\") args)) args (cons " (pr-str (str "--dbus-daemon=" daemon)) " args))]
+  (apply p/exec " (pr-str real) " args))
 "))
 
 (defn write-dbus-shim! [dir]
-  (when-let [real (fs/which "dbus-run-session")]
-    (let [services (str dir "/dbus/services")
+  (when-let [real (try (te/dbus-bin "dbus-run-session") (catch Exception _ nil))]
+    (let [daemon (try (te/dbus-bin "dbus-daemon") (catch Exception _ nil))
+          services (str dir "/dbus/services")
           config (str dir "/dbus/session.conf")]
       (fs/delete-tree services)
       (fs/create-dirs services)
       (doseq [[n f] (session-services) :when (not (portal-service? n))]
         (fs/create-sym-link (fs/path services n) f))
       (spit config (bus-config services))
-      (spit (str dir "/shim/dbus-run-session") (dbus-run-session-shim (str real) config))
+      (spit (str dir "/shim/dbus-run-session") (dbus-run-session-shim (str real) (some-> daemon str) config))
       (fs/set-posix-file-permissions (str dir "/shim/dbus-run-session") "rwxr-xr-x"))))
 
 (defn start! [{:keys [name size]}]

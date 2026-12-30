@@ -13,6 +13,8 @@
                                   {:inherit true :extra-env {"SWAY_FALLBACK_NS" "1"}}))))
 
 (def root (str (fs/parent (fs/parent (fs/parent (fs/parent (fs/real-path *file*)))))))
+(babashka.classpath/add-classpath (str root "/desktop/lib"))
+(require '[test-env :as te])
 (def config (str root "/desktop/configs/sway/config"))
 (def terminal-app-id "foot")
 
@@ -66,9 +68,8 @@
         cfg (str dir "/config")
         ready (str dir "/ready")
         _ (fs/create-dirs rt)
-        _ (p/sh "mkfifo" ready)
         _ (spit cfg (str (str/join "\n" (remove #(re-find #"^exec\s" %) (str/split-lines (slurp config))))
-                         "\nexec printf '%s %s\\n' \"$WAYLAND_DISPLAY\" \"$SWAYSOCK\" > " ready "\n"))
+                         "\nexec sh -c 'printf \"%s %s\\n\" \"$WAYLAND_DISPLAY\" \"$SWAYSOCK\" > \"" ready ".tmp\" && mv \"" ready ".tmp\" \"" ready "\"'\n"))
         _ (fs/set-posix-file-permissions rt "rwx------")
         base (-> (apply dissoc (into {} (System/getenv))
                         ["WAYLAND_DISPLAY" "SWAYSOCK" "DISPLAY" "SEGEL_SOCKET" "DBUS_SESSION_BUS_ADDRESS"])
@@ -77,10 +78,13 @@
                 (str "<busconfig><type>session</type><listen>unix:tmpdir=" dir "</listen><auth>EXTERNAL</auth>"
                      "<policy context=\"default\"><allow send_destination=\"*\" eavesdrop=\"true\"/>"
                      "<allow eavesdrop=\"true\"/><allow own=\"*\"/></policy></busconfig>"))
-        sway (p/process ["dbus-run-session" (str "--config-file=" dir "/bus.conf") "--" "sway" "-c" cfg]
+        sway (p/process [(te/dbus-bin "dbus-run-session")
+                         (str "--dbus-daemon=" (te/dbus-bin "dbus-daemon"))
+                         (str "--config-file=" dir "/bus.conf") "--" "sway" "-c" cfg]
                         {:env base :out (str dir "/sway.log") :err :out})]
     (try
-      (let [[wl sock] (some-> (within 15000 #(slurp ready)) str/trim (str/split #" "))
+      (let [ready-line (te/eventually #(when (fs/exists? ready) (not-empty (str/trim (slurp ready)))) 15000 50)
+            [wl sock] (some-> ready-line (str/split #" "))
             env (assoc base "SWAYSOCK" sock "WAYLAND_DISPLAY" wl)]
         (ok (and sock wl) (str "headless sway started with the fallback config (" dir ")"))
         (when (and sock wl)
@@ -91,7 +95,7 @@
                                      (swap! seen conj id)
                                      (= terminal-app-id id))
                                   events))]
-            (p/sh ["wtype" "-M" "logo" "-k" "Return" "-m" "logo"] {:env env})
+            (p/sh [(te/store-bin "wtype" "wtype") "-M" "logo" "-k" "Return" "-m" "logo"] {:env env})
             (ok (deref hit 15000 false)
                 (str "Cmd+Return (logo+Return) opened " terminal-app-id ", window events: " (pr-str (distinct @seen))))
             (.close ^SocketChannel channel))))

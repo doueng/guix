@@ -69,7 +69,7 @@
 
 (when (= *file* (System/getProperty "babashka.file"))
   (let [repo (str (fs/canonicalize (fs/path (fs/parent *file*) "../../..")))
-        varv (or (System/getenv "VARV_CHECKOUT") (str home "/projects/varv"))
+        varv (or (System/getenv "VARV_CHECKOUT") (str repo "/projects/varv"))
         roots (or (seq *command-line-args*) (map #(str repo "/" %) default-roots))
         files (mapcat skill-files roots)
         found (for [f files p (problems (slurp f) (ctx-for repo varv f))] (assoc p :file f))]

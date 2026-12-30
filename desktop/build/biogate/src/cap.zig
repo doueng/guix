@@ -395,6 +395,22 @@ pub fn readPidStarttime(pid: i32) ?u64 {
     return parseProcStatStarttime(buf[0..n]);
 }
 
+const PeerExeCacheEntry = struct {
+    valid: bool = false,
+    dev_major: u32 = 0,
+    dev_minor: u32 = 0,
+    ino: u64 = 0,
+    size: u64 = 0,
+    mtime_sec: i64 = 0,
+    mtime_nsec: u32 = 0,
+    ctime_sec: i64 = 0,
+    ctime_nsec: u32 = 0,
+    sha256: [32]u8 = @splat(0),
+};
+
+var peer_exe_cache: [8]PeerExeCacheEntry = @splat(.{});
+var peer_exe_cache_next: usize = 0;
+
 pub fn readPidExeSha256(pid: i32) ?[32]u8 {
     var path_buf: [64]u8 = undefined;
     const path = std.fmt.bufPrintSentinel(&path_buf, "/proc/{d}/exe", .{pid}, 0) catch return null;
@@ -402,6 +418,32 @@ pub fn readPidExeSha256(pid: i32) ?[32]u8 {
     if (!ok(rc)) return null;
     const fd: i32 = @intCast(rc);
     defer _ = linux.close(fd);
+    var st: linux.Statx = undefined;
+    if (ok(linux.statx(fd, "", linux.AT.EMPTY_PATH, .{ .INO = true, .SIZE = true, .MTIME = true, .CTIME = true }, &st))) {
+        for (&peer_exe_cache) |*c| {
+            if (c.valid and c.ino == st.ino and c.dev_major == st.dev_major and c.dev_minor == st.dev_minor and
+                c.size == st.size and c.mtime_sec == st.mtime.sec and c.mtime_nsec == st.mtime.nsec and
+                c.ctime_sec == st.ctime.sec and c.ctime_nsec == st.ctime.nsec)
+            {
+                return c.sha256;
+            }
+        }
+        const h = hashFdSha256(fd) orelse return null;
+        peer_exe_cache[peer_exe_cache_next] = .{
+            .valid = true,
+            .dev_major = st.dev_major,
+            .dev_minor = st.dev_minor,
+            .ino = st.ino,
+            .size = st.size,
+            .mtime_sec = st.mtime.sec,
+            .mtime_nsec = st.mtime.nsec,
+            .ctime_sec = st.ctime.sec,
+            .ctime_nsec = st.ctime.nsec,
+            .sha256 = h,
+        };
+        peer_exe_cache_next = (peer_exe_cache_next + 1) % peer_exe_cache.len;
+        return h;
+    }
     return hashFdSha256(fd);
 }
 

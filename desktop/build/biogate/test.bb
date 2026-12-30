@@ -36,10 +36,14 @@
 (defn unix-ask [sock-path line]
   (let [ch (java.nio.channels.SocketChannel/open (java.net.UnixDomainSocketAddress/of sock-path))]
     (try
-      (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str line "\n") "UTF-8")))
-      (let [buf (java.nio.ByteBuffer/allocate 1024)
-            n (.read ch buf)]
-        (str/trim (String. (.array buf) 0 (max n 0) "UTF-8")))
+      ;; Refused peers (e.g. unauthorized UID) may be closed by biogate before
+      ;; the request line is written or read back, producing EPIPE / ECONNRESET.
+      (try
+        (.write ch (java.nio.ByteBuffer/wrap (.getBytes (str line "\n") "UTF-8")))
+        (let [buf (java.nio.ByteBuffer/allocate 1024)
+              n (.read ch buf)]
+          (str/trim (String. (.array buf) 0 (max n 0) "UTF-8")))
+        (catch java.io.IOException _ ""))
       (finally (.close ch)))))
 
 (defn req-token [biogate-sock action args-str]
@@ -449,7 +453,7 @@
                        "--mock-sensor" mock-fast "--boot-pw-cleared"
                        "--sao-exe" (str tmp "/missing-exe") "--sao-exe" pin)]
       (try
-        (te/eventually #(fs/exists? (str dir "/sao.sock")))
+        (te/eventually #(te/listening? (str dir "/sao.sock")))
         (let [targets {:own own-exe :other (str (fs/real-path bin)) :gone (str tmp "/no-such-exe")}
               seen (atom #{})]
           (run-property "--sao-exe admission follows every repoint of the pin" 15
@@ -478,7 +482,7 @@
                        "--mock-sensor" mock-fast "--boot-pw-cleared")
           ctx {:sao-path (str dir "/sao.sock") :req-path (str dir "/req.sock") :reach (atom {})}]
       (try
-        (te/eventually #(fs/exists? (:sao-path ctx)))
+        (te/eventually #(te/listening? (:sao-path ctx)))
         (run-property "SAO slot agrees with the session model" 25
                       (gen/vector gen-sao-op 1 10)
                       [[:connect false] [:connect true]

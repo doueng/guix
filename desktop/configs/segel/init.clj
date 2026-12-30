@@ -363,6 +363,7 @@
 (vm/set-rule! {:name "youtube-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-www\\.youtube\\.com__-Default$" :workspace youtube-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "gemini-browser" :class "^(com\\.google\\.Chrome\\.flextop\\.)?chrome-gemini\\.google\\.com__app-Default$" :workspace gemini-ws :glass false :fullscreen true})
 (vm/set-rule! {:name "intellij-workspace" :class "^jetbrains-idea$" :workspace 4})
+(vm/set-rule! {:name "varv-popup-warm" :class "^dev\\.engstrand\\.VarvPopup$" :title "^varv: warm popup$" :stash true})
 (vm/set-rule! {:name "varv-popup" :class "^dev\\.engstrand\\.VarvPopup$"
                :float true :w 760 :h 300 :center true
                :border-w (or (token :border :card) 1) :border-color (or (token :color :outline) "#45475a")

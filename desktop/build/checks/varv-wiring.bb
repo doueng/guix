@@ -35,7 +35,9 @@
        (= (real (str home "/.config/varv/policy.edn")) (real (str home "/guix/desktop/configs/varv/policy.edn")))
        (real (str home "/.config/varv/policy.edn")))
 (check "Tern finds varv's source beside the varv it runs"
-       (some-> (real (str bin "/varv")) fs/parent fs/parent (fs/path "build" "varv" "src" "varv" "main.clj") fs/exists?))
+       (let [p2 (some-> (real (str bin "/varv")) fs/parent fs/parent)]
+         (boolean (some #(when p2 (fs/exists? (apply fs/path p2 %)))
+                        [["src" "varv" "main.clj"] ["build" "varv" "src" "varv" "main.clj"]]))))
 (let [env (apply dissoc (into {} (System/getenv)) ["WF_RUN" "VARV_SUPER_TOKEN" "VARV_ROLE"])
       run (fn [& argv] (apply p/shell {:continue true :out :string :err :string :env env} argv))]
   (check "varv starts" (str/includes? (:out (run (str bin "/varv") "super" "help")) "varv super serve"))

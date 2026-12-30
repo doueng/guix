@@ -30,4 +30,4 @@ Output: `{:dir :images :gallery :org :estimate-usd}` (+ `:errors`) under `~/Pict
 ## Cost & guardrails
 - API-equivalent estimate: low `$0.011`, medium `$0.042`, high/auto `$0.167` (1.5x wide/tall). Start with 1 image at `low`/`medium`; use `high` only for finals.
 - Batches > `$0.50` or > 4 images throw `:needs-confirmation` → `super-ask!` with count/quality/estimate; pass `:confirmed true` only after approval.
-- Router delegates image work to a Worker. Tests (`~/projects/varv/test/varv/image_test.clj`) use `:provider` stub — never call live API in tests.
+- Router delegates image work to a Worker. Tests (`~/guix/projects/varv/test/varv/image_test.clj`) use `:provider` stub — never call live API in tests.

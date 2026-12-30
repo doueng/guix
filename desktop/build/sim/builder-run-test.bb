@@ -13,7 +13,11 @@
 (def ^:private script
   (str (fs/path (fs/parent (fs/real-path *file*)) "../../bin/builder-run")))
 
-(def ^:private varv (or (System/getenv "VARV_CHECKOUT") (str (fs/home) "/projects/varv")))
+(def ^:private varv
+  (or (System/getenv "VARV_CHECKOUT")
+      (let [mono (fs/path (fs/parent (fs/real-path *file*)) "../../../projects/varv")]
+        (when (fs/directory? mono) (str (fs/normalize mono))))
+      (str (fs/home) "/projects/varv")))
 
 (defn- stub! [f & lines]
   (spit (str f) (str/join "\n" (cons "#!/bin/sh" lines)))

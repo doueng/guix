@@ -136,7 +136,7 @@
         lock (str (fs/create-temp-file {:prefix "xtables-" :suffix ".lock"}))
         r @(p/process ["unshare" "-rn" snabb (str (fs/absolutize *file*)) "inside-test" bin]
                       {:inherit true :extra-env {"XTABLES_LOCKFILE" lock
-                                                  "PATH" (str bin ":" (System/getenv "PATH"))}})]
+                                                  "PATH" (str bin ":/run/current-system/profile/sbin:" (System/getenv "PATH"))}})]
     (fs/delete-if-exists lock)
     (System/exit (:exit r))))
 

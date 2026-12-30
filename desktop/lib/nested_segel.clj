@@ -2,7 +2,12 @@
   (:require [babashka.fs :as fs]
             [babashka.process :as p]
             [clojure.edn :as edn]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [test-env :as te]))
+
+(def ^:private test-display-bin
+  (let [local (some-> *file* fs/real-path fs/parent fs/parent (fs/path "bin" "test-display"))]
+    (if (and local (fs/executable? local)) (str local) "test-display")))
 
 (def ^:dynamic *bin* "The segel to run, when the caller has already found one." nil)
 
@@ -33,9 +38,13 @@
                       (apply str (for [[k v] env] (str "export " k "='" v "'\n")))
                       "export XDG_CONFIG_HOME='" cfg "' XDG_STATE_HOME='" dir "/state'"
                       " SEGEL_LISTEN_SOCKET='" socket "' RODER_SOCKET='" dir "/roder.sock'\n"
-                      "exec dbus-run-session -- '" (bin) "' --headless\n"))
+                      "if command -v dbus-run-session >/dev/null 2>&1; then\n"
+                      "  exec dbus-run-session -- '" (bin) "' --headless\n"
+                      "else\n"
+                      "  exec '" (te/dbus-bin "dbus-run-session") "' '--dbus-daemon=" (te/dbus-bin "dbus-daemon") "' -- '" (bin) "' --headless\n"
+                      "fi\n"))
     (fs/set-posix-file-permissions script "rwxr-xr-x")
-    (let [proc (p/process {:out out :err out} "test-display" "--name" display "exec" "--" script)
+    (let [proc (p/process {:out out :err out} test-display-bin "--name" display "exec" "--" script)
           wayland (wait-for 20000 #(some->> (slurp out) (re-find #"WAYLAND_DISPLAY=(\S+)") second))]
       (when-not (and wayland (wait-for 10000 #(fs/exists? socket)))
         (p/destroy-tree proc)
