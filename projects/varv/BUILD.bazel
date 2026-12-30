@@ -55,7 +55,6 @@ VARV_LAYERS = {
             "src/varv/super/process.clj",
             "src/varv/telemetry.clj",
             "src/varv/transcript.clj",
-            "src/varv/utkik_client.clj",
             "src/varv/wake.clj",
             "src/varv/wf_cache.clj",
         ],
@@ -148,7 +147,6 @@ VARV_LAYERS = {
         [
             "src/varv/jj.clj",
             "src/varv/machine.clj",
-            "src/varv/utkik.clj",
             "src/varv/web.clj",
             "src/varv/web_assets.clj",
         ] + glob(
@@ -300,7 +298,6 @@ VARV_TESTS = {
     "super_test": ([":varv_super", ":varv_tools", ":varv_web"], VARV_PRINCIPLES),
     "surface_property_test": ([":varv_render", ":varv_tools"], []),
     "termgrid_test": ([":varv_render"], []),
-    "utkik_host_test": ([":varv_web"], []),
     "vents_property_test": ([":varv_super"], VARV_PRINCIPLES),
     "version_test": ([":varv"], []),
     "voice_property_test": ([":varv_client"], []),
@@ -359,24 +356,6 @@ VARV_TEST_TAGS = {
     )
     for name, (deps, data) in VARV_TESTS.items()
 ]
-
-snabb_test(
-    name = "utkik_web_test",
-    size = "medium",
-    chdir = "projects/varv",
-    data = [
-        "bb.edn",
-        "test/varv/utkik_web_test.clj",
-        "//projects/utkik:utkik_core",
-        "//projects/utkik:utkik_lib",
-    ],
-    env = VARV_ENV | {"UTKIK_CORE_BIN": "$RUNFILES_ROOT/$(rootpath //projects/utkik:utkik_core)"},
-    test_namespaces = ["varv.utkik-web-test"],
-    deps = [
-        ":test_helpers",
-        ":varv_web",
-    ],
-)
 
 quint_library(
     name = "quint_models",
@@ -456,7 +435,7 @@ write_file(
         'dir=$(dirname "$(readlink -f projects/varv/bb.edn)")',
         'cd "$dir"',
         'export PATH="$HOME/.guix-home/profile/bin:$PATH"',
-        'for task in test:props test:tern-e2e test:popup-e2e test:jj-e2e test:router-e2e test:laptop-e2e test:heavy-e2e test:needs-you-e2e test:utkik-e2e test:inbox-keys-e2e test:thumb-reach-e2e test:phone-look-e2e test:detail-layout-e2e test:reconnect-e2e; do',
+        'for task in test:props test:tern-e2e test:popup-e2e test:jj-e2e test:router-e2e test:laptop-e2e test:heavy-e2e test:needs-you-e2e test:inbox-keys-e2e test:thumb-reach-e2e test:phone-look-e2e test:detail-layout-e2e test:reconnect-e2e; do',
         '  "{snabb}" "$task"'.format(snabb = GUIX_PATHS["snabb"]),
         "done",
         'exec "{snabb}" dev/faults.bb'.format(snabb = GUIX_PATHS["snabb"]),

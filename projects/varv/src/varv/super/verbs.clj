@@ -40,11 +40,7 @@
   Worker you expect to replace, refused unless it is the thread's. :model, a
   PROVIDER/MODEL id from policy.edn's :worker-models, runs the Worker on that
   model instead of the default; a replacing Worker keeps the replaced one's.
-  The controller sends design work to Gemini Neon, which writes a spec in utkik
-  for the person to approve: :workflow :design says the task is one, :bench
-  that its result is measured, so it can be optimized, and :backend (:neon or
-  :claude) settles it, as :model does. Returns the Worker's id and state, or
-  {:backend :neon :ticket}."}})
+  Returns the Worker's id and state."}})
 
 (def router
   "The Router's verbs. Every one that acts takes a thread id; steer and cancel also take the thread's Worker id."

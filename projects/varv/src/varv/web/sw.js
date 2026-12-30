@@ -1,4 +1,4 @@
-const CACHE = 'varv-shell-v4';
+const CACHE = 'varv-shell-v5';
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
@@ -8,7 +8,7 @@ self.addEventListener('activate', (e) => e.waitUntil(caches.keys()
 async function warmAndPrune(cache, html) {
   const urls = Array.from(html.matchAll(/(?:src|href)="(\/[^"]+\?v=[^"]+)"/g), (m) => new URL(m[1], self.location).href);
   const keep = new Set(urls);
-  await Promise.all(urls.filter((u) => !u.includes('/jj.cljs') && !u.includes('/utkik.cljs') && !u.includes('/term.cljs') && !u.includes('/termgrid.cljc'))
+  await Promise.all(urls.filter((u) => !u.includes('/jj.cljs') && !u.includes('/term.cljs') && !u.includes('/termgrid.cljc'))
     .map(async (u) => {
       if (!(await cache.match(u))) {
         try {

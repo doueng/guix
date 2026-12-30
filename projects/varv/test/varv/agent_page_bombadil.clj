@@ -132,7 +132,7 @@
                               :items [{:ref "I1" :title "index grammar" :brief "Table" :project "skal" :workflow :quick}
                                       {:ref "I2" :title "fuzzy ranker" :brief "Zig" :project "skal" :workflow :quick}
                                       {:ref "I3" :title "menu widget" :brief "Popup" :after ["I1" "I2"] :project "skal" :workflow :change}]})
-          t8 (do! :thread! {:title "why is utkik_host_test red"})
+          t8 (do! :thread! {:title "why is voice_property_test red"})
           _ (do! :start-worker! {:thread t8 :workflow :investigation :project "varv" :brief "Investigate"})
           t9 (do! :thread! {:title "old notes on earlyoom thresholds"})
           _ (do! :read! {:threads [t9] :read true})

@@ -1,7 +1,6 @@
 (ns varv.super.voice
   "Spoken input shares the Inbox's selection and versioned drafts. No paste."
   (:require [varv.sysenv :as sysenv]
-            [varv.utkik-client :as utkik]
             [varv.super.client :as client] [varv.super.model :as model]
             [varv.super.pane :as pane] [babashka.fs :as fs] [babashka.process :as p] [clojure.string :as str]))
 
@@ -11,27 +10,19 @@
     ok))
 
 (defn- capture-loose!
-  "When neither varv's Router nor utkik is running, capture spoken input into
-  super.db as a Loose proposed item (works with the Desk off)."
+  "When varv's Desk is disabled, capture spoken input into super.db as a
+  Loose proposed item."
   [origin text]
   (call! {:command :capture! :args {:origin origin :text text}}))
 
-(defn- say-or-ingest!
+(defn- say-or-capture!
   [origin text]
   (try
     (call! {:command :say! :args {:origin origin :text text}})
     (catch clojure.lang.ExceptionInfo e
-      (let [err (:error (ex-data e))
-            [handle] (model/parse-handle text)]
-        (if (or (= :router-disabled err) (and (nil? handle) (= :down err)))
-          (let [r (utkik/call (utkik/data-dir) :ingest!
-                              {:source (name origin) :actor "owner" :kind "explicit"
-                               :text text :async true})]
-            (cond
-              (contains? r :ok) (assoc (:ok r) :to :utkik)
-              (= :down (:error r)) (capture-loose! origin text)
-              :else (throw (ex-info (or (:message r) (name (:error r))) r))))
-          (throw e))))))
+      (if (= :router-disabled (:error (ex-data e)))
+        (capture-loose! origin text)
+        (throw e)))))
 
 (defn- plain
   [s]
@@ -127,7 +118,7 @@
                     (case kind
                       :pick (let [[thread n ask] xs] (pane/pick! thread n :ask ask) r)
                       :send (do (send-draft! (first xs)) r)
-                      :say (say-or-ingest! :voice (first xs))))
+                      :say (say-or-capture! :voice (first xs))))
                   result effects))))))
 
 (defn eko!
@@ -179,11 +170,11 @@
 
 (defn typed!
   "Typed TEXT from FROM, a say! origin such as :rex: a message to the thread
-  it names, else the Router (or utkik when varv's Router is disabled), with
+  it names, else the Desk (or a Loose capture when Desk is disabled), with
   none of the spoken-word handling."
   [from text]
   (when-not (str/blank? text)
-    (say-or-ingest! from (str/trim text))))
+    (say-or-capture! from (str/trim text))))
 
 (defn -main
   "varv say [--selected] start|stop [TAKE] | TEXT, or varv say

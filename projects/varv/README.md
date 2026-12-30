@@ -1,6 +1,6 @@
 # varv
 
-Babashka/`snabb` coding-agent harness (`clojure` tool over nREPL), `varv super` Claude Worker host and isolated `jj` workspace/merge-train controller, `wf` workflow engine, and Scittle/Replicant web UI (`varv.web`). Design: [docs/super-agent.md](docs/super-agent.md).
+Babashka/`snabb` coding-agent harness (`clojure` tool over nREPL), `varv super` control plane, Agent Page, Worker host, and isolated `jj` workspace/merge-train controller, `wf` workflow engine, and Scittle/Replicant web UI (`varv.web`). Design: [docs/super-agent.md](docs/super-agent.md).
 
 ## CLI (`bin/varv`, `bin/wf`)
 
@@ -11,7 +11,7 @@ varv super serve | host | list [--all] | thread '{:id "T1"}' | wait '{...}' | he
 varv inbox | web | goal | ready | queue | say | image PROMPT...
 ```
 
-Interactive slash commands: `/help`, `/model`, `/port`, `/restart`, `/resume [ID|last]`, `/usage`. `utkik` (`projects/utkik`) is the primary Super-Agent Desk and inbox (`utkik inbox` in Tern; `#utkik` tab in `varv.web`), with `varv` as the Claude Worker host (`varv super serve` + `varv super host`).
+Interactive slash commands: `/help`, `/model`, `/port`, `/restart`, `/resume [ID|last]`, `/usage`. `varv` is the single control plane and Agent Page (`varv-inbox` in Tern; `#inbox` in `varv.web`; `Cmd+I` popup), backed by `varv super serve` + `varv super host`.
 
 ## Models & config
 
@@ -23,7 +23,7 @@ Interactive slash commands: `/help`, `/model`, `/port`, `/restart`, `/resume [ID
 
 - **Lifetimes:** Transcripts are append-only (`DISABLE_AUTO_COMPACT=1`); sessions roll over to a fresh conversation linked by `continued-in` at `:rollover-at-tokens` (default `140000`, `:cold-wake-minutes 55`, `:cold-wake-tokens 60000` in `src/varv/repl.clj`).
 - **Heavy slots (`src/varv/heavy.clj`):** Serializes heavy builds/tests across Workers (`heavy.lock`, optional second slot `heavy-2.lock` when `MemAvailable >= VARV_HEAVY_SECOND_MIN_MB`, default `3072`; `VARV_HEAVY_TIMEOUT_S` default `7200`, `86400` in detached `job`), tries `guix-builder` first for `bazel test`/`monorepo-check`, and uses `root-helper` for cgroup memory caps.
-- **Web UI (`src/varv/web/`):** Served by `varv super serve` (or standalone `varv web`) on `127.0.0.1:8766` and published over `tailscale serve` (requires `Tailscale-User-Login`). Runs ClojureScript in-browser via Scittle + Replicant (no build step; `highlights.js` checked in) with Inbox, `#utkik`, `#jj`, Term, Heavy, and Docs views.
+- **Web UI (`src/varv/web/`):** Served by `varv super serve` (or standalone `varv web`) on `127.0.0.1:8766` and published over `tailscale serve` (requires `Tailscale-User-Login`). Runs ClojureScript in-browser via Scittle + Replicant (no build step; `highlights.js` checked in) with Inbox/Agent Page, Router, `#jj`, Term, Heavy, and Docs views.
 - **Hot reload:** `varv super serve` and `varv super host` fingerprint `src/`/`bb.edn` and exit cleanly when idle so Shepherd respawns them on new code.
 
 ## Layout

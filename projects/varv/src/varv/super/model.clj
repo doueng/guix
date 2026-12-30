@@ -1191,7 +1191,7 @@
       (do
         (when (false? (:router-enabled policy))
           (refuse :router-disabled
-                  :message "varv's Router is disabled (:router-enabled false); send to utkik instead (utkik ingest)"))
+                  :message "varv's Desk is disabled (:router-enabled false); use :capture! instead"))
         (let [said (str (when (= :voice origin) "(spoken) ") (if thread (str thread ": " message) text))]
           {:events [{:kind :router-queued :thread thread
                      :data (assoc (router-row state (with-images (format "[%s] %s" (name origin) said) origin images)) :id id :origin origin :said text)}]

@@ -55,7 +55,7 @@
        "> A quote with " word " in it.\n\nDone."))
 
 (defn- serve! [port conversations dir]
-  (let [h (web/handler conversations (constantly login) dir (constantly {}) (constantly {}) (str (fs/path dir "no-utkik")))]
+  (let [h (web/handler conversations (constantly login) dir (constantly {}) (constantly {}))]
     (server/run-server (fn [req]
                          (h (-> req
                                 (assoc-in [:headers "tailscale-user-login"] login)

@@ -161,7 +161,7 @@
         root (str (fs/create-temp-dir {:prefix "varv-ap-web-bombadil-"}))
         {:keys [srv super-dir conv-dir repos]} (seed-env! root)
         port (free-port)
-        h (web/handler conv-dir (constantly login) super-dir (constantly []) (constantly repos) (str (fs/path super-dir "no-utkik")))
+        h (web/handler conv-dir (constantly login) super-dir (constantly []) (constantly repos))
         stop-http (server/run-server
                    (fn [req]
                      (h (-> req

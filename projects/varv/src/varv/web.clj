@@ -14,7 +14,6 @@
             [varv.queue :as queue]
             [varv.super.client :as super]
             [varv.super.host :as host]
-            [varv.utkik :as utkik]
             [varv.version :as version]
             [varv.wake :as wake]
             [varv.web-assets :as assets]
@@ -380,7 +379,7 @@
              :else (json-response 400 {:error (str (name error) (when message (str ": " message)))}))))))
 
 (defn- doc-send-api
-  [roots super-dir utkik-dir {:keys [request-method body] :as request}]
+  [roots super-dir {:keys [request-method body] :as request}]
   (cond
     (not= :post request-method) (json-response 405 {:error "Method not allowed"})
     (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
@@ -398,22 +397,13 @@
             (nil? doc) (json-response 404 {:error "No such doc"})
             (and (str/blank? text) (str/blank? action)) (json-response 400 {:error "Empty doc action"})
             :else
-            (let [formatted (format-doc-action doc parsed)
-                  target (keyword (or (:target parsed) "auto"))]
-              (if (= :utkik target)
-                (let [r (utkik/call utkik-dir :ingest!
-                                    {:source "doc" :actor "owner" :kind "explicit"
-                                     :text formatted :async true})]
-                  (if (contains? r :ok)
-                    (json-response 202 (assoc (:ok r) :ok true :delivered-to "utkik"))
-                    (json-response (if (= :down (:error r)) 503 400)
-                                   {:error (or (:message r) (some-> (:error r) name) "utkik error")})))
-                (super-call super-dir
-                            {:command :say!
-                             :id (or (not-empty (str (:id parsed))) (str "doc-" (java.util.UUID/randomUUID)))
-                             :args {:text formatted :origin :phone}}
-                            202
-                            #(assoc (if (map? %) % {}) :ok true :delivered-to "super"))))))))))
+            (let [formatted (format-doc-action doc parsed)]
+              (super-call super-dir
+                          {:command :say!
+                           :id (or (not-empty (str (:id parsed))) (str "doc-" (java.util.UUID/randomUUID)))
+                           :args {:text formatted :origin :phone}}
+                          202
+                          #(assoc (if (map? %) % {}) :ok true :delivered-to "super")))))))))
 
 (def ^:private row-keys
   "What the page shows of a thread in the list (app.cljs row-view and the
@@ -494,20 +484,22 @@
                 (max 1 (min 10000 (parse-long s)))))]
     {:limit lim
      :archived? (not= "0" (:archived q))
-     :compact? (= "1" (:compact q))}))
+     :compact? (= "1" (:compact q))
+     :queue? (= "1" (:queue q))}))
 
 (defn- fetch-inbox-entry
-  [dir {:keys [limit archived? compact?] :as opts}]
+  [dir {:keys [limit archived? compact? queue?] :as opts}]
   (let [rev (current-rev dir)
         now (System/currentTimeMillis)
-        k [limit archived? compact?]
+        k [limit archived? compact? queue?]
         hit (get-in @dir-cache [dir :entries k])]
     (if (and hit (= rev (:rev hit)) (< (- now (:at hit)) cache-ttl-ms))
       {:ok hit}
       (let [args (cond-> {}
                    limit (assoc :limit limit)
                    (false? archived?) (assoc :include-archived false)
-                   compact? (assoc :compact true))
+                   compact? (assoc :compact true)
+                   queue? (assoc :include-queue true))
             {:keys [ok error message data]} (super/call! dir {:command :sections :args args})]
         (if error
           {:error error :message message :data data}
@@ -559,19 +551,21 @@
                           (= (:vents-open prev) (:vents-open curr))
                           (= (:router prev) (:router curr))
                           (= (:needs-you prev) (:needs-you curr))
-                          (= (:backlog prev) (:backlog curr)))]
+                          (= (:backlog prev) (:backlog curr))
+                          (= (:queue prev) (:queue curr)))]
       (cond (and same-meta? (empty? upsert) (= old-shape new-shape))
             :noop
             (<= (count upsert) 12)
-            {:base-rev (:rev prev)
-             :rev (:rev curr)
-             :badge (:badge curr)
-             :vents-open (:vents-open curr)
-             :router (:router curr)
-             :needs-you (:needs-you curr)
-             :backlog (:backlog curr)
-             :sections new-shape
-             :upsert upsert}
+            (cond-> {:base-rev (:rev prev)
+                     :rev (:rev curr)
+                     :badge (:badge curr)
+                     :vents-open (:vents-open curr)
+                     :router (:router curr)
+                     :needs-you (:needs-you curr)
+                     :backlog (:backlog curr)
+                     :sections new-shape
+                     :upsert upsert}
+              (contains? curr :queue) (assoc :queue (:queue curr)))
             :else nil))))
 
 (defn- push-thread!
@@ -590,7 +584,7 @@
   (locking lock
     (when-not @closed
       (try
-        (let [{:keys [ok]} (fetch-inbox-entry dir {:limit limit :archived? archived? :compact? true})]
+        (let [{:keys [ok]} (fetch-inbox-entry dir {:limit limit :archived? archived? :compact? true :queue? true})]
           (when ok
             (let [{:keys [rev data json]} ok
                   prev @last-inbox
@@ -806,7 +800,7 @@
                                                   202)))
           (and (= uri "/api/super/threads") (= :get request-method))
           (if-let [sh (shown request)]
-            (super-call dir {:command :sections :args {:shown sh}} 200 light-list)
+            (super-call dir {:command :sections :args {:shown sh :include-queue true}} 200 light-list)
             (let [q (into {} (for [pair (str/split (str (:query-string request)) #"&")
                                    :let [[k v] (str/split pair #"=" 2)]
                                    :when (seq k)]
@@ -1409,64 +1403,15 @@
                          (json-response status {:error (ex-message e)})
                          (throw e)))))))
 
-(def ^:private utkik-allowed-posts
-  #{:ingest! :set-accept-mode! :desk! :signal! :ping :policy :state})
-
-(defn- utkik-api
-  [dir {:keys [uri request-method] :as request}]
-  (let [body #(let [b (try (json/parse-string (slurp (:body request)) true) (catch Exception _ nil))]
-                (when (map? b) b))
-        reply (fn [r]
-                (if (contains? r :ok)
-                  (json-response 200 (:ok r))
-                  (json-response (case (:error r) :down 503 :not-found 404 :unauthorized 401
-                                   :policy-rejected 403
-                                   (:stale-version :not-open :already-dispatched) 409
-                                   400)
-                                 {:error (or (:message r) (some-> (:error r) name) "utkik error")
-                                  :code (some-> (:error r) name)})))]
-    (cond
-      (and (= uri "/api/utkik/state") (= :get request-method))
-      (reply (utkik/state dir))
-
-      (and (= uri "/api/utkik/events") (= :get request-method))
-      (utkik/stream dir request)
-
-      (and (= uri "/api/utkik/policy") (= :get request-method))
-      (reply (utkik/policy dir))
-
-      (and (= uri "/api/utkik/loops") (= :get request-method))
-      (reply (utkik/loops dir))
-
-      (and (= :get request-method) (re-matches #"^/api/utkik/loops/(L\d+)/step/(\d+)$" uri))
-      (let [[_ lid idx-s] (re-matches #"^/api/utkik/loops/(L\d+)/step/(\d+)$" uri)]
-        (reply (utkik/loop-artifact dir lid idx-s)))
-
-      (#{"/api/utkik/desk" "/api/utkik/signal" "/api/utkik/cmd" "/api/utkik/loops/run"} uri)
-      (cond (not= :post request-method) (json-response 405 {:error "Method not allowed"})
-            (not (same-origin? request)) (json-response 403 {:error "Cross-origin request"})
-            :else (let [b (body)]
-                    (cond (nil? b) (json-response 400 {:error "Bad JSON"})
-                          (= uri "/api/utkik/desk") (reply (utkik/desk! dir b))
-                          (= uri "/api/utkik/signal") (reply (utkik/signal! dir b))
-                          (= uri "/api/utkik/loops/run") (reply (utkik/run-loop! dir b))
-                          :else (let [cmd (some-> (:command b) str keyword)]
-                                  (if (contains? utkik-allowed-posts cmd)
-                                    (reply (utkik/call dir cmd (or (:args b) {})))
-                                    (json-response 403 {:error (str "Disallowed command " cmd)}))))))
-
-      :else (json-response 404 {:error "Not found"}))))
-
 (defn handler
   "The app for the conversations under CONVERSATIONS, open to tailnet user OWNER,
   a function so that a slow Tailscale start does not stick. SUPER-DIR is the
   controller's directory for the inbox. DOC-ROOTS, a function, gives the roots
   `varv.docs` lists and serves explainers from; JJ-REPOS, a function, the repos
-  of the jj tab by name (`jj-repos`). UTKIK-DIR is the utkik daemon's directory."
+  of the jj tab by name (`jj-repos`)."
   ([conversations owner super-dir] (handler conversations owner super-dir docs/roots))
   ([conversations owner super-dir doc-roots] (handler conversations owner super-dir doc-roots #(jj-repos super-dir)))
-  ([conversations owner super-dir doc-roots repos] (handler conversations owner super-dir doc-roots repos (utkik/data-dir)))
-  ([conversations owner super-dir doc-roots repos utkik-dir]
+  ([conversations owner super-dir doc-roots repos]
    (super/on-change! super-dir ::stream #(notify-stream-change! super-dir))
    (fn [{:keys [uri headers] :as request}]
      (let [login (headers "tailscale-user-login")]
@@ -1476,12 +1421,11 @@
           (cond (not (and login (= login (owner)))) (json-response 403 {:error "Tailnet owner only"})
                 (str/starts-with? uri "/api/super/") (super-api super-dir request)
                 (re-matches #"/api/vents(/.*)?" uri) (vents-api super-dir request)
-                (str/starts-with? uri "/api/utkik/") (utkik-api utkik-dir request)
                 (= uri "/api/docs") (if (= :get (:request-method request))
                                       (json-response 200 (docs/listing (doc-roots)))
                                       (json-response 405 {:error "Method not allowed"}))
                 (= uri "/api/docs/state") (doc-state-api (doc-roots) request)
-                (= uri "/api/docs/send") (doc-send-api (doc-roots) super-dir utkik-dir request)
+                (= uri "/api/docs/send") (doc-send-api (doc-roots) super-dir request)
                 (= uri "/docs/view") (doc-page (doc-roots) request)
                 (str/starts-with? uri "/api/jj/") (jj-api repos request)
                 (str/starts-with? uri "/api/kaj/") (kaj-api request)

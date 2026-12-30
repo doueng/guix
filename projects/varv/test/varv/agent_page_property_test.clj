@@ -255,7 +255,7 @@
         srv (super/start! {:dir super-dir :conversations conv-dir :wf-root wf-root
                            :policy {:router-enabled false :projects {"guix" {:repo tmp :check "true"}}}
                            :launch launch :sessions super/stub-session-io})
-        app (web/handler conv-dir (constantly "owner@ts") super-dir (constantly []) (constantly {"guix" tmp}) (str (fs/path tmp "utkik")))
+        app (web/handler conv-dir (constantly "owner@ts") super-dir (constantly []) (constantly {"guix" tmp}))
         req (fn [method uri & [body]]
               (let [[path qs] (str/split uri #"\?" 2)
                     r (app (cond-> {:request-method method :uri path

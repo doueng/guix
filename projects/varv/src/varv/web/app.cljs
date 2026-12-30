@@ -1,7 +1,6 @@
 (ns app
   (:require [varv.web.conversation :as conversation]
             [varv.web.markdown :as md]
-            [varv.web.utkik :as utkik]
             [clojure.string :as str]
             [replicant.dom :as r]))
 
@@ -345,7 +344,6 @@
           (str/starts-with? h "s/") [:session (not-empty (subs h 2))]
           (re-matches #"jj(/.*)?" h) [:jj (subs h 2)]
           (re-matches #"term(/.*)?" h) [:term (subs h 4)]
-          (re-matches #"utkik(/.*)?" h) [:utkik (subs h 5)]
           (= h "docs") [:docs]
           (= h "heavy") [:heavy]
           (= h "laptop") [:laptop]
@@ -459,7 +457,8 @@
   (if (seq held)
     (str "/api/super/threads?shown=" (str/join "," (for [[id section] held] (str id ":" section))))
     (str "/api/super/threads?compact=1&limit=" (or limit default-limit)
-         "&archived=" (if (= "archived" filter) "1" "0"))))
+         "&archived=" (if (= "archived" filter) "1" "0")
+         "&queue=1")))
 
 (defn- fetch-inbox
   [opts]
@@ -486,22 +485,16 @@
                   (catch :default _ nil)))
            0)))
 
-(defn- sync-queue! []
-  (-> (request "/api/super/queue" {})
-      (.then (fn [q] (swap! state assoc :queue q)))
-      (.catch (fn [_] nil))))
-
 (defn- apply-inbox!
   ([inbox] (apply-inbox! inbox nil))
   ([inbox raw-text]
    (swap! inbox-gen inc)
    (swap! state (fn [s]
                   (cond-> (assoc s :inbox inbox :inbox-rev (:rev inbox) :inbox-at (js/Date.now) :inbox-error nil)
+                    (contains? inbox :queue) (assoc :queue (:queue inbox))
                     (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
    (show-badge! inbox)
-   (save-inbox-later! (or raw-text inbox))
-   (when (#{:inbox :thread} (first (:view @state)))
-     (sync-queue!))))
+   (save-inbox-later! (or raw-text inbox))))
 
 (defn- apply-patch!
   [patch]
@@ -523,14 +516,15 @@
                            (:sections patch))]
         (if @missing?
           (sync-inbox! {:force? true})
-          (let [next-inbox (assoc cur
-                                  :rev (:rev patch)
-                                  :badge (:badge patch)
-                                  :vents-open (:vents-open patch)
-                                  :router (:router patch)
-                                  :needs-you (:needs-you patch)
-                                  :backlog (:backlog patch)
-                                  :sections sections)]
+          (let [next-inbox (cond-> (assoc cur
+                                          :rev (:rev patch)
+                                          :badge (:badge patch)
+                                          :vents-open (:vents-open patch)
+                                          :router (:router patch)
+                                          :needs-you (:needs-you patch)
+                                          :backlog (:backlog patch)
+                                          :sections sections)
+                             (contains? patch :queue) (assoc :queue (:queue patch)))]
             (apply-inbox! next-inbox)
             (when-let [tid (open-thread @state)]
               (when (contains? upserts tid)
@@ -1057,24 +1051,22 @@
 
 (def toast-ms 5000)
 
+(defn- router-off? [inbox]
+  (false? (get-in inbox [:router :enabled])))
+
 (defn- say!
   []
   (let [text (str/trim (get @drafts :say ""))
         sheet? (= :say (:sheet @state))
-        utkik? (utkik/router-off? (:inbox @state))
-        capture-fallback! (fn []
-                            (request "/api/super/capture"
-                                     {:method "POST" :headers {"Content-Type" "application/json"}
-                                      :body (js/JSON.stringify (clj->js {:id (str "c-" (random-uuid)) :text text}))}))]
+        off? (router-off? (:inbox @state))
+        capture! (fn []
+                   (request "/api/super/capture"
+                            {:method "POST" :headers {"Content-Type" "application/json"}
+                             :body (js/JSON.stringify (clj->js {:id (str "c-" (random-uuid)) :text text}))}))]
     (when-not (str/blank? text)
       (swap! state assoc :saying true :say-error nil)
-      (-> (if utkik?
-            (-> (request "/api/utkik/cmd"
-                         {:method "POST" :headers {"Content-Type" "application/json"}
-                          :body (js/JSON.stringify (clj->js {:command "ingest!"
-                                                             :args {:source "phone" :actor "owner" :kind "explicit"
-                                                                    :text text :async true}}))})
-                (.catch (fn [_] (capture-fallback!))))
+      (-> (if off?
+            (capture!)
             (request "/api/super/say"
                      {:method "POST" :headers {"Content-Type" "application/json"}
                       :body (js/JSON.stringify (clj->js {:id (str "s-" (random-uuid)) :text text}))}))
@@ -1082,9 +1074,8 @@
                    (swap! drafts dissoc :say)
                    (.forEach (.querySelectorAll js/document ".say input, .say textarea") (fn [el] (set! (.-value el) "")))
                    (let [said (cond (:followup r) "Filed in Loose"
-                                    utkik? (str "Sent to utkik" (when-let [t (:ticket r)] (str " (" t ")")))
                                     (:thread r) (str "Sent to " (:thread r))
-                                    :else "Sent to the Router")]
+                                    :else "Sent to the Desk")]
                      (if sheet?
                        (let [toast {:text said}]
                          (swap! state (fn [s] (cond-> (assoc s :toast toast :say-closing false) (= :say (:sheet s)) (assoc :sheet nil))))
@@ -1094,7 +1085,7 @@
           (.finally (fn [] (swap! state assoc :saying false) (sync-inbox!)))))))
 
 (defn- say-view [{:keys [saying said sheet inbox]}]
-  (let [placeholder (or said (if (utkik/router-off? inbox) "Capture a note or ask…" "Tell the Desk…"))]
+  (let [placeholder (or said (if (router-off? inbox) "Capture a note or ask…" "Tell the Desk…"))]
     [:form.say {:replicant/key "say" :on {:submit (fn [e] (.preventDefault e) (say!))}}
      [:input.txt {:placeholder placeholder :aria-label placeholder :enterkeyhint "send"
                   :replicant/on-mount (fn [{:replicant/keys [node]}]
@@ -1130,7 +1121,6 @@
 (def ^:private all-places
   [{:view :term :label "Term" :icon [[:path {:d "M4 17l6-5-6-5M12 19h8"}]]}
    {:view :router :label "Router" :icon [[:rect {:x 3 :y 4 :width 18 :height 16}] [:path {:d "M12 4v16"}]]}
-   {:view :utkik :label "Utkik" :icon [[:path {:d "M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"}] [:circle {:cx 12 :cy 12 :r 3}]]}
    {:view :docs :label "Docs" :icon [[:path {:d "M4 6h16M4 12h16M4 18h10"}]]}
    {:view :jj :label "jj" :note "Changes in every repo"}
    {:view :heavy :label "Heavy" :note "Heavy jobs running and waiting, here and on the builder"}
@@ -1138,11 +1128,10 @@
 
 (defn places
   "The views besides Inbox, in order: the desktop links them from the
-  Inbox's header, the phone from its dock, those with a :note under More.
-  With the Router off utkik IS Inbox, so neither Router nor a second Utkik tab appears."
+  Inbox's header, the phone from its dock, those with a :note under More."
   [{:keys [inbox]}]
-  (if (utkik/router-off? inbox)
-    (remove #(#{:router :utkik} (:view %)) all-places)
+  (if (router-off? inbox)
+    (remove #(= :router (:view %)) all-places)
     all-places))
 
 (defn place-link
@@ -1157,9 +1146,7 @@
 (defn- dock-view
   [{:keys [view sheet] :as s}]
   (let [v (first view)
-        here (if (and (= :utkik v) (utkik/router-off? (:inbox s)))
-               :inbox
-               ({:thread :inbox :session :inbox :doc :docs} v v))
+        here ({:thread :inbox :session :inbox :doc :docs} v v)
         {main false extra true} (group-by #(contains? % :note) (places s))
         tab (fn [v label shapes]
               [:a.dock-tab (cond-> (assoc (place-link v) :replicant/key label)
@@ -1235,8 +1222,7 @@
               [:button.more-rows {:type "button" :replicant/key (str "more-" section)
                                   :on {:click load-more!}}
                "Show more"])])))
-     (when-not (utkik/router-off? inbox)
-       (say-view s))]))
+     (say-view s)]))
 
 (defonce timers (atom {}))
 
@@ -1582,15 +1568,12 @@
   (when-let [{:keys [kind id path text action data filename content mime]} (:doc-gate @state)]
     (case kind
       :send
-      (let [meta (current-doc-meta path)
-            target (if (:thread meta)
-                     "super"
-                     (if (utkik/router-off? (:inbox @state)) "utkik" "super"))]
+      (do
         (swap! state assoc-in [:doc-gate :busy] true)
         (-> (request "/api/docs/send"
                      {:method "POST" :headers {"Content-Type" "application/json"}
                       :body (js/JSON.stringify (clj->js {:path path :text text :action action :data data
-                                                         :target target :id (str "doc-" (random-uuid))}))})
+                                                         :target "super" :id (str "doc-" (random-uuid))}))})
             (.then (fn [r]
                      (swap! state assoc :doc-gate nil)
                      (post-doc! {:type "varv-doc-reply" :id id :ok true :result r})))
@@ -1979,7 +1962,6 @@
     :router (router-view s)
     :jj (lazy-view s :jj "jj")
     :term (lazy-view s :term "Term")
-    :utkik (lazy-view s :utkik "Inbox")
     :docs (docs-view s)
     :doc (doc-view s (second view))
     :heavy (heavy-view s)
@@ -2074,54 +2056,16 @@
                     :y (+ (.-top r) (/ (.-height r) 2.0))}))]
     (swap! state assoc :sheet :say :say-closing false :say-error nil :say-origin origin)))
 
-(defn- toggle-say-tag! [tag]
-  (let [cur (str (get @drafts :say ""))
-        pat (js/RegExp. (str "(^|\\s)" tag "(?=\\s|$)"))
-        nxt (if (.test pat cur)
-              (str/trim (str/replace cur (re-pattern (str "(?:^|\\s+)" tag "(?=\\s|$)")) " "))
-              (if (str/blank? cur) (str tag " ") (str (str/trimr cur) " " tag " ")))]
-    (swap! drafts assoc :say nxt)
-    (when-let [el @say-area-ref]
-      (set! (.-value el) nxt)
-      (.focus el))
-    (swap! state assoc :say-tick (js/Date.now))))
-
-(defn- say-glass-style [origin]
-  (let [vv (.-visualViewport js/window)
-        vw (or (when vv (.-width vv)) js/innerWidth 390)
-        vh (or (when vv (.-height vv)) js/innerHeight 844)
-        vtop (or (when vv (.-offsetTop vv)) 0)
-        bx (or (:x origin) (- vw 40))
-        by (or (:y origin) (- (+ vtop vh) 90))
-        pw (js/Math.round (min 520 (max 260 (- vw 24))))
-        ph (js/Math.round (max 210 (min 320 (* vh 0.35))))
-        left (js/Math.round (/ (- vw pw) 2.0))
-        min-top (+ vtop 12)
-        max-top (max min-top (- (+ vtop vh) ph 12))
-        raw-top (if (> by (+ vtop (* vh 0.5)))
-                  (- (+ by 26) ph)
-                  (- by 26))
-        top (js/Math.round (max min-top (min max-top raw-top)))
-        ox (js/Math.round (max 18 (min (- pw 18) (- bx left))))
-        oy (js/Math.round (max 18 (min (- ph 18) (- by top))))]
-    {:left (str left "px")
-     :top (str top "px")
-     :width (str pw "px")
-     :height (str ph "px")
-     :transform-origin (str ox "px " oy "px")}))
-
 (defn- say-glass-sheet [{:keys [sheet say-closing say-origin say-error saying inbox]}]
   (when (= :say sheet)
-    (let [utkik? (utkik/router-off? inbox)
-          draft (str (get @drafts :say ""))
-          has-tag? (fn [tag] (boolean (re-find (re-pattern (str "(?:^|\\s)" tag "(?:\\s|$)")) draft)))]
+    (let [off? (router-off? inbox)]
       [:div.sheet-scrim.say-scrim
        {:replicant/key :say
         :class (when say-closing "closing")
         :on {:click (fn [e] (when (= (.-target e) (.-currentTarget e)) (close-say!)))}}
        [:form.say.say-glass
         {:role "dialog"
-         :aria-label "Message to the Router"
+         :aria-label "Message to the Desk"
          :class (when say-closing "closing")
          :style (say-glass-style say-origin)
          :on {:submit (fn [e] (.preventDefault e) (say!))
@@ -2131,19 +2075,12 @@
                            (and (= "Enter" (.-key e)) (or (.-metaKey e) (.-ctrlKey e)))
                            (do (.preventDefault e) (say!))))}}
         [:div.say-glass-head
-         [:span.say-title (if utkik? "New request" "Tell the Router")]
-         (when utkik?
-           [:div.say-tags
-            (for [tag ["#small" "#design"]]
-              [:button.say-tag {:replicant/key tag :type "button"
-                                :class (when (has-tag? tag) "on")
-                                :on {:click #(toggle-say-tag! tag)}}
-               tag])])
+         [:span.say-title (if off? "Capture note" "Tell the Desk")]
          [:button.say-close {:type "button" :aria-label "Close" :on {:click close-say!}} "✕"]]
         (when say-error [:p.conflict say-error])
         [:textarea.say-area
-         {:placeholder (if utkik? "Write a request for the agents…" "Tell the Router…")
-          :aria-label "Message to the Router"
+         {:placeholder (if off? "Capture a note or ask…" "Tell the Desk…")
+          :aria-label "Message to the Desk"
           :enterkeyhint "enter"
           :replicant/on-mount (fn [{:replicant/keys [node]}]
                                 (reset! say-area-ref node)
@@ -2152,7 +2089,7 @@
           :replicant/on-unmount (fn [_] (reset! say-area-ref nil))
           :on {:input (fn [e] (swap! drafts assoc :say (.. e -target -value)))}}]
         [:div.say-glass-foot
-         [:span.say-hint (if utkik? "Routes via utkik" "Routes via Router")]
+         [:span.say-hint (if off? "Files in Loose" "Routes via Desk")]
          [:button.say-send {:type "submit" :disabled saying} (if saying "Sending…" "Send")]]]])))
 
 (defn- tell-bubble [{:keys [sheet tell-pos]}]
@@ -2179,7 +2116,7 @@
 
 (defn- app-view
   [s]
-  [:div.frame.docked {:class (when (utkik/router-off? (:inbox s)) "router-off")}
+  [:div.frame.docked
    (biogate-banner s)
    (place-view s)
    (when (and (:toast s) (not (#{:inbox :thread} (first (:view s)))))
@@ -2285,8 +2222,8 @@
 
 (defn- on-route! []
   (let [hash (.. js/location -hash)
-        view (utkik/landing (route hash) hash (:inbox @state))]
-    (when (#{[:inbox] [:utkik ""]} view) (reset! depth 0))
+        view (route hash)]
+    (when (= [:inbox] view) (reset! depth 0))
     (cond @stepping (reset! stepping false)
           (:held @state) (do (swap! state dissoc :held) (sync-inbox! {:force? true})))
     (swap! state assoc :view view :sheet nil :kept-unread {})
@@ -2308,7 +2245,6 @@
                (when-not (:docs @state) (sync-docs!)))
       :jj (if-let [f (get-in @lazy [:jj :route!])] (f (second view)) (load-lazy! :jj))
       :term (if-let [f (get-in @lazy [:term :route!])] (f (second view)) (load-lazy! :term))
-      :utkik (if-let [f (get-in @lazy [:utkik :route!])] (f (second view)) (load-lazy! :utkik))
       nil)))
 
 (defn- step-key!
@@ -2355,17 +2291,15 @@
     (let [inbox (held-inbox)
           f (or (.getItem js/localStorage "inbox-filter") "all")
           hash (.. js/location -hash)
-          view (utkik/landing (route hash) hash inbox)]
+          view (route hash)]
       (swap! state (fn [s]
                      (cond-> (assoc s :filter f :reboot (held-reboot) :view view :tell-pos (saved-tell-pos))
                        inbox (assoc :inbox inbox :inbox-rev (:rev inbox))
+                       (contains? inbox :queue) (assoc :queue (:queue inbox))
                        (some? (:vents-open inbox)) (assoc-in [:vents :open] (:vents-open inbox)))))
       (when inbox (show-badge! inbox))
       (paint-now!))
     (add-watch state :paint schedule-paint!)
-    (add-watch state :router (fn [_ _ old new]
-                               (when (not= (utkik/router-off? (:inbox old)) (utkik/router-off? (:inbox new)))
-                                 (on-route!))))
     (on-route!)
     (.addEventListener js/window "message"
                        (fn [e]

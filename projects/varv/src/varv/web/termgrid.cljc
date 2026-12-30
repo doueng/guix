@@ -247,7 +247,7 @@
     :nvim [(cmd-keys "Ctrl+R" "\u0012") (cmd-keys "zz") (cmd-send ":noh")]
     :build []
     [(cmd-send "make ci") (cmd-send "make ci-status") (cmd-send "make home")
-     (cmd-send "utkik") (cmd-send "ps | top 5 :mem")]))
+     (cmd-send "varv inbox") (cmd-send "ps | top 5 :mem")]))
 
 (def ^:private secret-words ["password" "passwd" "token" "secret" "api_key" "apikey" "bearer"])
 

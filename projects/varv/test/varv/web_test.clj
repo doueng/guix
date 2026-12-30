@@ -762,6 +762,10 @@
         (is (= 0 (count (get-in by-sec ["archived" :threads]))) "archived=0 sends no archived rows")
         (is (= 3 (get-in by-sec ["archived" :total])))
         (is (true? (get-in by-sec ["archived" :more])))
+        (let [[q-status q-body] (get-json s "/api/super/threads" "compact=1&limit=2&archived=0&queue=1")]
+          (is (= 200 q-status))
+          (is (map? (:queue q-body)) "queue=1 embeds canonical queue snapshot in the single threads response")
+          (is (contains? (:queue q-body) :counts)))
         (varv.super.client/call! dir {:command :thread! :args {:title "Fresh thread"}})
         (let [r2 ((:app s) {:uri "/api/super/threads" :request-method :get
                             :headers (assoc owner-headers "if-none-match" etag)
@@ -804,6 +808,7 @@
                 t1 (json/parse-string (:data e2) true)]
             (is (= "inbox" (:event e1)) "push stream immediately sends initial inbox")
             (is (number? (:rev inbox)))
+            (is (map? (:queue inbox)) "push stream initial inbox includes :queue")
             (is (= "thread" (:event e2)) "open thread detail is pushed immediately on connect")
             (is (= "T1" (:id t1)))
             (let [{sock2 :sock r2 :reader} (open-sse (str "push=1&limit=10&archived=0&rev=" (:rev inbox)))]

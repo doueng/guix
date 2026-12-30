@@ -336,7 +336,7 @@
     (merge (:result r) (select-keys (get-in @(:state c) [:workers (:id (:result r))]) [:state :workspace :buffer :conversation :wf-run]))))
 
 (defn- start-worker*
-  "Start a Claude Worker for CMD. Utkik owns Architect/Neon routing."
+  "Start a Worker for CMD."
   [c principal cmd]
   (start-claude* c principal cmd))
 
@@ -1508,9 +1508,7 @@ ended Workers' buffers. Returns {:shells-ended :timers-swept :mail-timers
   ServerSocket (for single-threaded DST). Accepts optional :db, :store-opts,
   :rng, :new-id, :notify-views!, :http-post, :single-threaded?, :skip-lock?
   and :mirror!, called with each change of the super state's facts
-  (varv.facts/mirror-super-state!); without it nothing is mirrored. :neon
-  (fn [command args]) asks utkik, as varv.utkik-client/call does; without it
-  every task gets a Claude Worker."
+  (varv.facts/mirror-super-state!); without it nothing is mirrored."
   [{:keys [dir conversations scan-ms launch policy health-ms machine-ms restart-grace-ms wf-root sessions reap-grace-ms notify now lock-opts skill-review
            db store-opts rng new-id notify-views! http-post mirror! single-threaded? skip-lock?]
     :or {scan-ms 5000 health-ms 120000 machine-ms machine-idle-ms now #(System/currentTimeMillis)}}]

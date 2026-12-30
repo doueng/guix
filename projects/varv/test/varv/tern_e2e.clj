@@ -6,7 +6,7 @@
     bb test:tern-e2e [--keep]
 
   Steps: answer an ask with a pick and s; write to the Router, which the
-  text goes to utkik; open a Worker's transcript and watch lines
+  text goes to the Desk; open a Worker's transcript and watch lines
   appended to its messages.jsonl appear; open a doc from the Docs list (a
   stub view records the path); show an image (the Kitty graphics command
   and its placeholder cells). The Router's transcript shows [routed …] lines
@@ -478,29 +478,9 @@
       (finally (td "stop") (fs/delete-if-exists init)))
     (println "screenshot:" shot)))
 
-(defn- fake-utkik!
-  "A loopback stand-in for the utkik daemon in DIR: answers :ingest! with a
-  ticket and records each call's args in the returned atom. Returns [calls close]."
-  [dir]
-  (let [calls (atom []) srv (java.net.ServerSocket. 0 50 (java.net.InetAddress/getByName "127.0.0.1"))]
-    (fs/create-dirs dir)
-    (spit (str (fs/path dir "port")) (str (.getLocalPort srv)))
-    (spit (str (fs/path dir "token")) "tern-e2e")
-    (future (try (while true
-                   (with-open [s (.accept srv)
-                               in (io/reader (.getInputStream s))
-                               out (io/writer (.getOutputStream s))]
-                     (let [req (edn/read-string (.readLine in))]
-                       (swap! calls conj (:args req))
-                       (.write out (pr-str {:ok {:verdict :queued :ticket "U1"}}))
-                       (.write out "\n"))))
-                 (catch java.io.IOException _ nil)))
-    [calls (fn [] (.close srv))]))
-
 (defn- run! [root args]
   (let [{:keys [thread worker conversations owner state stop c opens tokens new-thread!] :as ctl} (controller! root)
         results (atom [])
-        [utkik-calls close-utkik!] (fake-utkik! (fs/path root "utkik"))
         probe (str (fs/path root "probe-pty.edn"))
         init (fs/path root ".config" "tern" "init.clj")
         said (fn [re] (fn [_] (re-find re (str (peek (:messages (read-probe probe)))))))
@@ -513,7 +493,7 @@
                        {"TERM" "xterm-256color" "TERN_VARV" "inbox" "SHELL" "/bin/sh" "TERN_PROBE" probe
                         "TERN_VARV_SRC" (str (fs/path varv-dir "src"))
                         "VARV_IMAGE_DIR" (str (fs/path root "images"))
-                        "TERN_LEADER" "/dev/null" "UTKIK_DATA_DIR" (str (fs/path root "utkik"))
+                        "TERN_LEADER" "/dev/null"
                         "PATH" (str (fs/path root ".local" "bin") ":" (System/getenv "PATH"))})
             tern (start-tern! (or (System/getenv "VARV_TERN") "tern") env)
             ex! (fn [cmd] (type! tern "\u001b") (type! tern (str ":" cmd "\r")))]
@@ -526,15 +506,13 @@
                      (wait-for tern "the URL" (has #"(?m)^\s*\d*\s+https://example\.org/run/1$"))))
           (step results "the Router's tool call and result show as frames, no #+begin_ or #+end_ line"
                 #(wait-for tern "the frames" framed? :ms 5000))
-          (step results "what you write to the Router goes to utkik"
+          (step results "what you write to the Router goes to the Desk"
                 #(do (type! tern "i")
                      (wait-for tern "the composer" (said #"To the Router"))
                      (wait-for tern "the cursor in the box" in-box?)
                      (type! tern "hello from tern")
                      (type! tern "\u000e")
-                     (wait-for tern "sent" (said #"sent to utkik"))
-                     (when-not (some (fn [c] (= "hello from tern" (:text c))) @utkik-calls)
-                       (throw (ex-info (str "utkik was not sent it: " (pr-str @utkik-calls)) {})))))
+                     (wait-for tern "sent" (said #"sent to the Desk"))))
           (step results "T1 ... from the Router's composer steers the Worker"
                 #(do (wait-for tern "the box at the bottom" (input-at-bottom probe #"https://example\.org/run/1"))
                      (type! tern (str thread " check the roots too"))
@@ -816,7 +794,7 @@
                 #(display-router! root env conversations))
           (step results "on the hidden display, the Inbox's list is under the thread, list-rows! 12 high, j walks it with the thread over it following, and r marks the selected thread read"
                 #(display-inbox! root env ctl))))
-      (finally (close-utkik!) (stop)))
+      (finally (stop)))
     @results))
 
 (defn- inside! [args]
