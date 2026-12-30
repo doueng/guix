@@ -4873,10 +4873,10 @@ fn respawnCase(rand: std.Random, reach: *std.EnumArray(RespawnReach, bool)) !voi
     }
 }
 
-test "respawn: pinned names are skal, utkik and jjui; quick deaths back off, then fall back to skal" {
+test "respawn: pinned names are skal and jjui; quick deaths back off, then fall back to skal" {
     try runSwarm(RespawnReach, 200, .{}, respawnCase);
-    for ([_][]const u8{ "", "skal", "/usr/bin/jjui", "utkik" }) |n| try std.testing.expect(respawn.pinned(n));
-    for ([_][]const u8{ "tern", "bash", "jjuix" }) |n| try std.testing.expect(!respawn.pinned(n));
+    for ([_][]const u8{ "", "skal", "/usr/bin/jjui" }) |n| try std.testing.expect(respawn.pinned(n));
+    for ([_][]const u8{ "tern", "bash", "jjuix", "utkik" }) |n| try std.testing.expect(!respawn.pinned(n));
 }
 
 const PhReach = enum { state_only, skipped_publish, slab_swap, window_full, retransmit_unseen, foreign_pane, split_message, pasted, raw, confirmed };

@@ -88,9 +88,14 @@ write_file(
     content = [
         "#!/bin/sh",
         "set -eu",
+        "unset WAYLAND_DISPLAY DISPLAY SEGEL_SOCKET SWAYSOCK",
+        "set +u",
+        '[ -f "$HOME/.guix-home/profile/etc/profile" ] && GUIX_PROFILE="$HOME/.guix-home/profile" . "$HOME/.guix-home/profile/etc/profile"',
+        '[ -f "/run/current-system/profile/etc/profile" ] && GUIX_PROFILE="/run/current-system/profile" . "/run/current-system/profile/etc/profile"',
+        "set -u",
         'dir=$(dirname "$(readlink -f projects/socratic/bb.edn)")',
         'cd "$dir"',
-        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$HOME/.config/guix/current/bin:$PATH"',
+        'export PATH="$dir/../../desktop/bin:$HOME/.local/bin:$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$HOME/.config/guix/current/bin:/run/current-system/profile/bin:$PATH"',
         '"{snabb}" build'.format(snabb = GUIX_PATHS["snabb"]),
         'exec "{snabb}" e2e'.format(snabb = GUIX_PATHS["snabb"]),
     ],
@@ -99,10 +104,11 @@ write_file(
 
 sh_test(
     name = "e2e_test",
+    size = "large",
     srcs = [":e2e_sh"],
     data = ["bb.edn"],
-    env_inherit = ["HOME", "XDG_RUNTIME_DIR"],
-    tags = ["e2e", "local", "manual", "slow"],
+    env_inherit = ["HOME", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS", "GDK_PIXBUF_MODULE_FILE", "GIO_EXTRA_MODULES"],
+    tags = ["e2e", "exclusive", "local", "manual", "slow"],
 )
 
 test_hygiene_test(

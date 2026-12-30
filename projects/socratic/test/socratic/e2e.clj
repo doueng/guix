@@ -226,6 +226,10 @@
       (catch Exception e
         (swap! failed inc)
         (println "  FAIL stopped:" (pr-str e)))
-      (finally ((:close d))))
-    (println "screenshots:" shots)
+      (finally
+        ((:close d))
+        (fs/delete-tree data)))
+    (if (and (zero? @failed) (not (System/getenv "SOCRATIC_E2E_KEEP")))
+      (fs/delete-tree shots)
+      (println "screenshots:" shots))
     (System/exit (if (zero? @failed) 0 1))))

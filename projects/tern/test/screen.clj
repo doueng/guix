@@ -517,7 +517,8 @@
                "(alter-var-root #'varv/fetch (constantly (fn [] {:sections {:badge 2 :sections [{:section :new :threads [{:id \"T1\" :title \"first\"} {:id \"T2\" :title \"second\"}]}]} "
                ":header \"varv inbox · 2 need you   1-9 pick  . recommended  RET open  g? help\" :lines []})))\n"))
     (let [scr (screen [(abs tern)] 60 20 {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
-                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)]
+                                          "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"
+                                          "TERN_VARV_SRC" (abs "../varv/src")} d)]
       (try
         (wait-for #(str/includes? (shown scr) "T2") 8.0 [scr])
         (pump scr 0.3 2)
@@ -537,7 +538,7 @@
                  (= opaque [(first (cursor scr))]) scr))
         (send! scr "g?")
         (wait-for #(str/includes? (shown scr) "varv keys") 5.0 [scr])
-        (check "varv: g? says the status the header said" (str/includes? (shown scr) "status     2 need you") scr)
+        (check "varv: g? says the status the header said" (str/includes? (shown scr) "varv keys · 2 need you") scr)
         (finally
           (close! scr)
           (fs/delete-tree d))))))
@@ -556,7 +557,8 @@
                "(alter-var-root #'tern.main/message-ms (constantly 2000))\n(alter-var-root #'tern.main/error-ms (constantly 4000))\n"
                "(alter-var-root #'varv/call! (constantly (fn [{:keys [command]}] (case command :thread {:id \"T1\" :asks []} nil))))\n"
                "(alter-var-root #'varv/fetch (constantly (fn [] {:sections {:badge 0 :sections [{:section :new :threads [{:id \"T1\" :title \"first\"} {:id \"T2\" :title \"second\"}]}]} :lines []})))\n"))
-    (let [env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg "XDG_STATE_HOME" state}
+    (let [env {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg "XDG_STATE_HOME" state
+               "TERN_VARV_SRC" (abs "../varv/src")}
           bottom (fn [scr] (strip (text scr (dec (rows scr)))))]
       (let [scr (screen [(abs tern)] 60 20 (assoc env "TERN_VARV" "inbox" "TERN_VARV_PANES" "0") d)]
         (try
@@ -624,7 +626,8 @@
                "(alter-var-root #'varv/call! (constantly (fn [{:keys [command]}] (case command :thread {:id \"T1\" :workers [{:id \"W1\" :state :working :conversation \"super-W1\" :started-at 1}]} nil))))\n"))
     (let [h 20
           scr (screen [(abs tern)] 60 h {"HOME" home "TERN_LEADER" "/dev/null" "XDG_RUNTIME_DIR" d "XDG_CONFIG_HOME" cfg
-                                         "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"} d)
+                                         "XDG_STATE_HOME" state "TERN_VARV" "inbox" "TERN_VARV_PANES" "0"
+                                         "TERN_VARV_SRC" (abs "../varv/src")} d)
           _ (swap! scr assoc :frames [])
           split (fn [g] (last (filter #(str/includes? (apply str (get-in g [:cells %])) "first") (range h))))
           blank? (fn [g] (every? (fn [row] (str/blank? (apply str row))) (:cells g)))]

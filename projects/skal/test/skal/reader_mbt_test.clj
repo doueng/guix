@@ -36,8 +36,8 @@
           {:step i :action (:action s) :picks (:picks s) :quint (model-view s) :real (view nx) :before (view st)})))))
 
 (deftest enter-follows-the-model
-  (if-not (q/quint?)
-    (println "reader-mbt: quint not on PATH, skipped")
+  (is (q/quint?) "quint must be on PATH for reader-mbt trace replay")
+  (when (q/quint?)
     (doseq [seed (:seeds budget)]
       (let [ts (q/traces spec "reader" (:traces budget) :seed seed :max-steps (:max-steps budget))
             ds (keep replay-trace ts)]

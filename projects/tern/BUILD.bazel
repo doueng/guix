@@ -220,6 +220,7 @@ snabb_test(
                 'export XDG_RUNTIME_DIR="${TEST_TMPDIR:-/tmp}/run"',
                 'export XDG_STATE_HOME="${TEST_TMPDIR:-/tmp}/state"',
                 'export XDG_DATA_HOME=$(mktemp -d /tmp/tern-data.XXXXXX)',
+                'trap \'rm -rf "$XDG_DATA_HOME"\' EXIT',
                 'export XDG_CONFIG_HOME="${TEST_TMPDIR:-/tmp}/config"',
                 'export TERN_LEADER=/dev/null TERN_KEYLEADER=""',
                 'mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME"',
@@ -238,8 +239,8 @@ snabb_test(
             srcs = [":" + name + "_sh"],
             args = ["$(location :tern)"],
             data = [":tern"] + glob(["test/**/*", "src/clj/**/*"], allow_empty = True) +
-                   (["//projects/varv:tern_src"] if name in ("varv_pane_split_prop", "varv_keys_test", "varv_workers_test") else []),
-            env = {"TERN_VARV_SRC": "../varv/src"} if name in ("varv_pane_split_prop", "varv_keys_test", "varv_workers_test") else {},
+                   (["//projects/varv:tern_src"] if name in ("varv_pane_split_prop", "varv_keys_test", "varv_workers_test", "varv_inbox_hold_prop_test") else []),
+            env = {"TERN_VARV_SRC": "../varv/src"} if name in ("varv_pane_split_prop", "varv_keys_test", "varv_workers_test", "varv_inbox_hold_prop_test") else {},
             tags = tags,
         ),
     )
@@ -250,11 +251,13 @@ snabb_test(
         ("readonly_test", "test/readonly.clj", []),
         ("org_test", "test/org/org_test.clj", []),
         ("tree_test", "test/tree/tree_test.clj", []),
+        ("esc_alt_prop_test", "test/esc_alt_prop.clj", []),
         ("lsp_test", "test/lsp.clj", ["slow"]),
         ("varv_popup_test", "test/varv/popup_test.clj", []),
         ("varv_keys_test", "test/varv/keys_test.clj", []),
         ("varv_workers_test", "test/varv/workers_test.clj", []),
         ("varv_pane_split_prop", "test/varv/pane_split_prop.clj", []),
+        ("varv_inbox_hold_prop_test", "test/varv/inbox_hold_prop.clj", []),
         ("varv_nav_popup_property_test", "test/varv/nav_popup_property_test.clj", ["slow"]),
     ]
 ]

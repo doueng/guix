@@ -8,7 +8,7 @@ pub const quick_deaths_max: u8 = 5;
 pub fn pinned(argv0: []const u8) bool {
     if (argv0.len == 0) return true;
     const base = argv0[if (std.mem.lastIndexOfScalar(u8, argv0, '/')) |i| i + 1 else 0..];
-    for ([_][]const u8{ "skal", "utkik", "jjui" }) |n| if (std.mem.eql(u8, base, n)) return true;
+    for ([_][]const u8{ "skal", "jjui" }) |n| if (std.mem.eql(u8, base, n)) return true;
     return false;
 }
 

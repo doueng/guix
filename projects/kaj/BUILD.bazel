@@ -153,11 +153,14 @@ write_file(
         "unset WAYLAND_DISPLAY SEGEL_SOCKET SGTG2_SOCKET KAJ_SOCKET KAJ_PANE KAJ_NATIVE_FD OSC7577_TOKEN HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK",
         'export KAJ_BIN="$PWD/$1" SEGEL="$PWD/$2"',
         'bin_dir=$(mktemp -d)',
+        'pf_work=$(mktemp -d)',
+        'pf_run=$(mktemp -d)',
+        'trap \'rm -rf "$bin_dir" "$pf_work" "$pf_run"\' EXIT',
         'ln -sf "$PWD/$2" "$bin_dir/segel"',
         'ln -sf "$PWD/$3" "$bin_dir/tern"',
         'export PATH="$bin_dir:$HOME/.guix-home/profile/bin:$PATH"',
         'root=$(dirname "$(readlink -f projects/kaj/test/pair_focus_e2e.clj)")/..',
-        'pf_out=$(cd "$(mktemp -d)" && XDG_RUNTIME_DIR="$(mktemp -d)" timeout 400 segel --headless-eval "(load-file \\"$root/test/pair_focus_e2e.clj\\")" 2>&1 | tail -20 || true)',
+        'pf_out=$(cd "$pf_work" && XDG_RUNTIME_DIR="$pf_run" timeout 400 segel --headless-eval "(load-file \\"$root/test/pair_focus_e2e.clj\\")" 2>&1 | tail -20 || true)',
         'printf "%s\\n" "$pf_out"',
         'printf "%s\\n" "$pf_out" | grep -q "^PAIR-FOCUS-E2E OK"',
         '[ "$(printf "%s\\n" "$pf_out" | grep -c "^RELOAD-FOCUS-E2E OK")" = 2 ]',
@@ -170,6 +173,7 @@ write_file(
 
 sh_test(
     name = "segel_e2e_suite_test",
+    size = "large",
     srcs = [":segel_e2e_suite_sh"],
     args = [
         "$(location :kaj)",

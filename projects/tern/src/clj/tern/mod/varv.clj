@@ -17,8 +17,14 @@
       (let [bin (some #(let [f (java.io.File. (str % "/varv"))] (when (.exists f) f))
                       (concat (str/split (or (System/getenv "PATH") "") #":")
                               [(str (System/getenv "HOME") "/.local/bin")]))
-            real (some-> bin .toPath .toRealPath .toFile)]
-        (some-> real .getParentFile .getParentFile (java.io.File. "build/varv/src") str))
+            real (some-> bin .toPath .toRealPath .toFile)
+            p1 (some-> real .getParentFile)
+            p2 (some-> p1 .getParentFile)
+            p3 (some-> p2 .getParentFile)]
+        (some #(when (and % (.isDirectory ^java.io.File %)) (str %))
+              [(some-> p2 (java.io.File. "src"))
+               (some-> p3 (java.io.File. "projects/varv/src"))
+               (some-> p2 (java.io.File. "build/varv/src"))]))
       (throw (ex-info "varv's source not found: set TERN_VARV_SRC, or put varv on PATH" {}))))
 
 (defn- app-dir
@@ -1864,6 +1870,7 @@
     (tern.core/readonly! false)
     (tern.core/set-lang! "markdown")
     (t/ex! "setlocal nostatus noeob glass cursor nocursorline echo")
+    (t/message "")
     (t/wrap! true :local)
     (tern.core/set-cursor! (tern.core/buf-len))
     (when-not (= :insert (tern.core/mode)) (t/keys! "A")))

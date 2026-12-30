@@ -7,7 +7,10 @@
 (varv/bind-keys!)
 (varv/load-varv!)
 (require '[varv.super.model :as model] '[varv.super.client])
-(when-not (some-> (System/getenv "XDG_DATA_HOME") (str/starts-with? "/tmp"))
+(when-not (let [d (System/getenv "XDG_DATA_HOME")
+                td (System/getenv "TEST_TMPDIR")]
+            (and d (or (str/starts-with? d "/tmp")
+                       (and td (str/starts-with? d td)))))
   (println "set XDG_DATA_HOME to a scratch directory, so the Inbox's client state stays out of yours")
   (System/exit 2))
 (def inbox0 @varv/inbox)

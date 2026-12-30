@@ -46,8 +46,8 @@
   (into (sorted-map) (frequencies (keep :action (mapcat rest ts)))))
 
 (deftest editor-follows-the-model
-  (if-not (q/quint?)
-    (println "editor-mbt: quint not on PATH, skipped")
+  (is (q/quint?) "quint must be on PATH for editor-mbt trace replay")
+  (when (q/quint?)
     (doseq [seed (:seeds budget)]
       (let [ts (q/traces spec "editor" (:traces budget) :seed seed :max-steps (:max-steps budget))
             ds (keep replay-trace ts)]

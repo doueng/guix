@@ -177,6 +177,7 @@ snabb_test(
             GUIX_PATHS["snabb"].rsplit("/", 1)[0],
             GUIX_PATHS["git"].rsplit("/", 1)[0],
             GUIX_PATHS["jj"].rsplit("/", 1)[0],
+            GUIX_PATHS["quint"].rsplit("/", 1)[0],
             "/run/current-system/profile/bin",
             "/bin",
             "/usr/bin",
@@ -218,6 +219,8 @@ snabb_test(
         "skal.surface-property-test",
         "skal.native-handoff-test",
         "skal.lscolors-property-test",
+        "skal.editor-mbt-test",
+        "skal.reader-mbt-test",
     ],
 )
 
@@ -238,7 +241,7 @@ write_file(
         '"{snabb}" test/hangup_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/exec_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
         '"{snabb}" test/values_session.clj'.format(snabb = GUIX_PATHS["snabb"]),
-        'exec test/day_in_the_life.sh',
+        'exec sh test/day_in_the_life.sh',
     ],
     is_executable = True,
 )

@@ -67,13 +67,18 @@
       (settled!)
       (let [back (focused-tag)
             back-id (parse-long (str/replace (str back) "kaj-pane-" ""))]
-        (say "back on the Inbox tab, segel focuses" back (if (= back-id pair) "(the list's pane)" "(the thread's pane)"))
-        (ctl "input" (str back-id) (b64 "x:wa\r"))
-        (pump-until! #(or (str/starts-with? (slurp (str home "/w/a.txt")) "hread") (str/starts-with? (slurp (str home "/w/b.txt")) "ist")) hang-ms)
-        (let [landed (cond (str/starts-with? (slurp (str home "/w/b.txt")) "ist") :list
-                           (str/starts-with? (slurp (str home "/w/a.txt")) "hread") :thread)]
-          (say "the key went to Tern's" landed "window")
-          (println (if (and (= back-id pair) (= :list landed)) "PAIR-FOCUS-E2E OK" "PAIR-FOCUS-E2E FAILED: focus came back to the thread pane, so the next key left the list")))))
+        (say "back on the Inbox tab, segel focuses" back (cond (= back-id pair) "(the list's pane)"
+                                                               (= back-id owner) "(the thread's pane)"
+                                                               :else "(another tab's pane)"))
+        (if-not (#{owner pair} back-id)
+          (println "PAIR-FOCUS-E2E FAILED: focus stayed on" back "instead of pair" pair "status:" (ctl "status"))
+          (do
+            (ctl "input" (str back-id) (b64 "x:wa\r"))
+            (pump-until! #(or (str/starts-with? (slurp (str home "/w/a.txt")) "hread") (str/starts-with? (slurp (str home "/w/b.txt")) "ist")) hang-ms)
+            (let [landed (cond (str/starts-with? (slurp (str home "/w/b.txt")) "ist") :list
+                               (str/starts-with? (slurp (str home "/w/a.txt")) "hread") :thread)]
+              (say "the key went to Tern's" landed "window")
+              (println (if (and (= back-id pair) (= :list landed)) "PAIR-FOCUS-E2E OK" "PAIR-FOCUS-E2E FAILED: focus came back to the thread pane, so the next key left the list")))))))
     (let [pair (:pair_id (first (:tabs (status))))]
       (doseq [[what pane] [["thread" owner] ["list" pair]]
               :let [tag (str "kaj-pane-" pane) n (:reloads (status))

@@ -483,7 +483,9 @@ write_file(
         'ln -sf "$snabb_bin" build/snabb',
         'ln -sf "$facts_bin" build/facts-daemon',
         'ln -sf "$gc_bin" build/snabb-gc-stress',
-        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$PATH"',
+        'export PATH="$HOME/.guix-home/profile/bin:$HOME/.guix-profile/bin:$HOME/.config/guix/current/bin:$PATH"',
+        'env_sh="${XDG_CONFIG_HOME:-$HOME/.config}/snabb/env.sh"',
+        '[ -f "$env_sh" ] && . "$env_sh" && export SNABB_ORACLE',
         "exec test/hermetic/run.sh test/runtimes.sh",
     ],
     is_executable = True,
@@ -491,6 +493,7 @@ write_file(
 
 sh_test(
     name = "runtimes_e2e_test",
+    size = "large",
     srcs = [":runtimes_e2e_sh"],
     args = [
         "$(location :snabb_release)",
