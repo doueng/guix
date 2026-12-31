@@ -559,6 +559,22 @@
     (swap! vm/keyreg keys/register-bind "SUPER+D"
            {:label "System HUD" :on-press #((resolve 'segel.main/toggle-hud!) hud)})))
 
+;; SUPER+CTRL+H: HUD of `malm-hole --edn` for the .malm path on the clipboard (segel.lenses).
+(when (resolve 'segel.main/open-hud!)
+  (swap! vm/keyreg keys/register-bind "SUPER+CTRL+H"
+         {:label "Malm hole HUD"
+          :on-press
+          (fn []
+            (try
+              (require 'segel.lenses)
+              (let [file (str/trim (:out ((requiring-resolve 'babashka.process/sh) "wl-paste" "-n")))
+                    out (:out ((requiring-resolve 'babashka.process/sh) (str (System/getenv "HOME") "/guix/desktop/bin/malm-hole") file "--edn"))
+                    data ((resolve 'segel.lenses/hole-hud-data) (clojure.edn/read-string out))
+                    gen ((resolve 'segel.main/open-hud!) {:title "Malm hole" :chord "SUPER+CTRL+H"})]
+                ((resolve 'segel.main/hud-update!) gen data))
+              (catch Exception e
+                (vm/notify! "Malm hole HUD" (str (ex-message e)) :app "segel" :transient? true))))}))
+
 (when (resolve 'segel.main/set-dropdown!)
   ((resolve 'segel.main/set-dropdown!)
    {:class "^dev\\.engstrand\\.Kaj\\.drop$"

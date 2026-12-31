@@ -5,7 +5,7 @@
             [clojure.java.io :as io]
             [clojure.string :as str]
             [varv.auth :as auth]
-            [varv.tools :refer [eval-deadline deadline-margin-ms budget-ms live-sh kill-running! similar-names delegate]]))
+            [varv.tools :refer [eval-deadline deadline-margin-ms budget-ms live-sh kill-running! similar-names delegate malm-hole]]))
 
 (def copyable-refs
   "Write absolute paths from / and full URLs separated by spaces (no ~, backticks or markdown links around paths) so Tern and the phone open them cleanly; put line numbers in words after the path, as in /home/engstrand/guix/Makefile line 12.")

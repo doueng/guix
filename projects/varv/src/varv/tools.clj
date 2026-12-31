@@ -792,6 +792,12 @@
             (do (Thread/sleep pause) (recur (min 100 (* 2 pause)))))))
       (finally (swap! live-sh disj pid)))))
 
+(defn malm-hole
+  "Run desktop/bin/malm-hole with ARGS (FILE [--fn FN] [--args '[..]'] [--fill EXPR] [--hole ID] [--edn]) and
+  return {:exit :out :err}."
+  [& args]
+  (apply sh "/home/engstrand/guix/desktop/bin/malm-hole" (map str args)))
+
 (defn $
   "Run sh and print what it returned: stdout, then stderr, the exit code when it is nonzero, and the job id when
   the command outlasted the budget. Returns nil."
