@@ -724,6 +724,33 @@
             (conj (base :malm/verify (get f "verify"))))))
       (get facts-doc "functions")))))
 
+(defn equiv-datoms
+  "Datoms for one `malm equiv` result map (see equiv/prove-equiv)."
+  [r eid-fn now-ns old-fn new-fn]
+  (let [eid (eid-fn "malm/equiv" (str (:old-file r) "::" old-fn "->" (:new-file r) "::" new-fn))
+        stats (merge (select-keys r [:z3-ms :total-ms :rlimit-count]) (:stats r))]
+    (vec (for [[a v] {:malm.equiv/status (:status r)
+                      :malm.equiv/proof-scope (:proof-scope r)
+                      :malm.equiv/unconditional? (boolean (:unconditional? r))
+                      :malm.equiv/kind (:kind r)
+                      :malm.equiv/z3-ms (:z3-ms stats)
+                      :malm.equiv/total-ms (:total-ms stats)
+                      :malm.equiv/rlimit-count (:rlimit-count stats)
+                      :malm.equiv/old (str (:old-file r) "::" old-fn)
+                      :malm.equiv/new (str (:new-file r) "::" new-fn)}
+                 :when (some? v)]
+           {:e eid :a a :v v :t now-ns :producer malm-producer-id}))))
+
+(defn publish-equiv!
+  "Publish a `malm equiv` outcome to factd; best-effort, never throws."
+  [r old-fn new-fn]
+  (if (or (nil? (facts-fn 'emit-sync!)) (= "1" (System/getenv "VIRKE_FACTS_DISABLE")))
+    {:ok false :reason :unavailable}
+    (try
+      (let [ds (equiv-datoms r (facts-fn 'entity-id) (* (System/currentTimeMillis) 1000000) old-fn new-fn)]
+        {:ok true :tx-seq ((facts-fn 'emit-sync!) ds) :datoms (count ds)})
+      (catch Throwable t {:ok false :reason :emit-failed :error (or (ex-message t) (str t))}))))
+
 (defn publish-facts!
   "Publish per-function compiler facts to factd via snabb.facts/emit-sync!.
   Respects VIRKE_FACTS_DISABLE=1 unless an explicit :sock is provided.

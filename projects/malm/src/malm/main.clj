@@ -563,6 +563,9 @@
             "--edn"
             (recur (rest xs) (assoc opts :edn true) (conj seen x))
 
+            "--emit-facts"
+            (recur (rest xs) (assoc opts :emit-facts true) (conj seen x))
+
             "--dump-smt"
             (let [nxt (second xs)]
               (if (and (string? nxt) (not (str/blank? nxt)) (not (str/starts-with? nxt "--")))
@@ -600,10 +603,12 @@
                       (try
                         (let [r (-> (equiv/prove-equiv
                                      old-s old-fn new-s new-fn
-                                     (assoc (dissoc opts :edn)
+                                     (assoc (dissoc opts :edn :emit-facts)
                                             :old-dir (file-dir old-f)
                                             :new-dir (file-dir new-f)))
                                     (assoc :old-file old-f :new-file new-f))]
+                          (when (:emit-facts opts)
+                            (facts/publish-equiv! r old-fn new-fn))
                           (when-not edn?
                             (println (equiv/format-human r))
                             (when (and (true? (:dump-smt opts)) (:smt r))
