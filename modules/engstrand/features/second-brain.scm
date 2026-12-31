@@ -53,7 +53,13 @@
            "30 10 * * 0"
            '("~/.local/bin/second-brain-push" "radar")
            "Propose improvements and projects from recent saves and push them to the builder."
-           #:max-duration 600))))
+           #:max-duration 600)
+          (home-timer-service
+           'minne-index
+           "7 */6 * * *"
+           '("~/guix/projects/minne/bin/minne" "index")
+           "Refresh the minne docs and second-brain index behind (memory-search); no resident daemon."
+           #:max-duration 900))))
 
 ;; --- Builder OS (second-brain server, nightly job, SSH receiver, tailscale serve) ---
 
