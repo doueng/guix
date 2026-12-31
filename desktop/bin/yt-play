@@ -109,15 +109,35 @@
                   (try (devtools/call! pipe "Target.detachFromTarget" {:sessionId sid} :timeout-ms 2000)
                        (catch Exception _ nil)))))))))))
 
-(defn glas-play!
-  "Opt-in YT_PLAY_BACKEND=yt-glas: play the URL in native yt-glas; Chrome stays the default."
+(defn video-url
+  "The URL of a single video, or nil for sections, feeds, playlists and other hosts."
   [target]
-  (let [url (or (section-url target) (throw (ex-info (str "unknown YouTube section: " target) {})))
-        root (or (env "YT_GLAS_ROOT") (str home "/guix"))]
+  (when-let [url (section-url target)]
+    (let [u (URI. url)
+          path (str (.getRawPath u))
+          id "[A-Za-z0-9_-]{11}"]
+      (when (if (= "youtu.be" (str/lower-case (.getHost u)))
+              (re-matches (re-pattern (str "/" id "/?")) path)
+              (or (re-matches (re-pattern (str "/(?:shorts|embed|live|v)/" id "/?")) path)
+                  (and (= "/watch" path)
+                       (re-find (re-pattern (str "(?:^|&)v=" id "(?:&|$)")) (str (.getRawQuery u))))))
+        url))))
+
+(defn glas-play!
+  "Opt-in YT_PLAY_BACKEND=yt-glas: play a video URL in native yt-glas; Chrome stays the default."
+  [url]
+  (let [root (or (env "YT_GLAS_ROOT") (str home "/guix"))]
     (zero? (:exit @(p/process {:dir root :inherit true}
-                              "bazel" "run" "//projects/yt-glas:yt-glas" "--" url)))))
+                              "bazel" "run" "//projects/yt-glas:launch" "--" "play" url)))))
 
 (defn glas? [] (= "yt-glas" (env "YT_PLAY_BACKEND")))
+
+(defn open!
+  "yt-glas has no feed pages, so only single videos go to it."
+  [target]
+  (if-let [video (and (glas?) (video-url target))]
+    (glas-play! video)
+    (goto! target)))
 
 (defn usage []
   (println "yt-play workspace | goto history|home|watch-later|URL"))
@@ -126,7 +146,7 @@
   (case cmd
     "workspace" (screen/show! (browser))
     "start" (screen/ensure-started! (browser))
-    "goto" (if a (when-not (if (glas?) (glas-play! a) (goto! a)) (System/exit 1)) (usage))
+    "goto" (if a (when-not (open! a) (System/exit 1)) (usage))
     (do (usage) (System/exit (if (#{"-h" "--help" "help"} cmd) 0 2)))))
 
 (when (= *file* (System/getProperty "babashka.file"))

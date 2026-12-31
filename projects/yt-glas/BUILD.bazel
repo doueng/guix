@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@guix_tools//:paths.bzl", "GUIX_PATHS")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_zig//zig:defs.bzl", "zig_binary", "zig_configure_binary", "zig_test")
 load("//tools/lint:defs.bzl", "snabb_only_test", "test_hygiene_test", "zig_fmt_test")
@@ -160,6 +161,40 @@ CORE_OBJ="$$HOME/playback_core_cabi.o"
     tags = [
         "apple-m1",
         "local",
+    ],
+)
+
+write_file(
+    name = "launch_sh",
+    out = "launch.sh",
+    content = [
+        "#!/bin/sh",
+        "set -eu",
+        'YT_GLAS_PLAYER="$(realpath "$2")"',
+        "export YT_GLAS_PLAYER",
+        'bin="$1"',
+        "shift 2",
+        'exec "$bin" "$@"',
+    ],
+    is_executable = True,
+)
+
+# `bazel run :yt-glas` alone never builds the player it execs, so on a clean tree nothing plays.
+sh_binary(
+    name = "launch",
+    srcs = [":launch_sh"],
+    args = [
+        "$(rootpath :yt-glas)",
+        "$(rootpath :yt-glas-player)",
+    ],
+    data = [
+        ":yt-glas",
+        ":yt-glas-player",
+    ],
+    tags = [
+        "apple-m1",
+        "local",
+        "manual",
     ],
 )
 

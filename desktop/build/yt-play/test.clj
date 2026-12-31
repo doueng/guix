@@ -1,6 +1,9 @@
 (ns yt-play-test
   (:require [clojure.string :as str]
-            [clojure.test :refer [deftest is testing run-tests]]))
+            [clojure.test :refer [deftest is testing run-tests]]
+            [clojure.test.check :as tc]
+            [clojure.test.check.generators :as gen]
+            [clojure.test.check.properties :as prop]))
 
 (load-file "desktop/bin/yt-play")
 (alias 'y 'yt-play)
@@ -21,6 +24,45 @@
               {:type "page" :targetId "yt" :url "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}]]
       (is (= "yt" (:targetId (y/pick-page-target ts))))
       (is (= "other" (:targetId (y/pick-page-target (butlast ts))))))))
+
+(def gen-id
+  (gen/fmap str/join (gen/vector (gen/elements (seq "abzABZ019_-")) 11)))
+
+(def gen-link
+  "[video? url], labelled by how the link was built."
+  (gen/let [id gen-id
+            host (gen/elements ["www.youtube.com" "youtube.com" "m.youtube.com" "music.youtube.com" "WWW.YouTube.com"])
+            scheme (gen/elements ["https://" "http://"])
+            tail (gen/elements ["" "t=42" "list=WL" "si=x&t=1"])
+            lead (gen/elements ["" "list=WL&" "app=desktop&"])
+            cut (gen/choose 0 10)
+            kind (gen/elements [:watch :short-host :path :section :feed :playlist :channel :stray-v :bad-id :foreign])
+            form (gen/elements ["shorts" "embed" "live" "v"])
+            section (gen/elements ["history" "home" "recommendations" "watch-later"])]
+    (let [base (str scheme host)
+          q (fn [sep] (if (= "" tail) "" (str sep tail)))]
+      (case kind
+        :watch [true kind (str base "/watch?" lead "v=" id (q "&"))]
+        :short-host [true kind (str scheme "youtu.be/" id (q "?"))]
+        :path [true kind (str base "/" form "/" id (q "?"))]
+        :section [false kind section]
+        :feed [false kind (str base "/feed/" section (q "?"))]
+        :playlist [false kind (str base "/playlist?list=" id)]
+        :channel [false kind (str base "/@" id (q "?"))]
+        :stray-v [false kind (str base "/feed/" section "?" lead "v=" id)]
+        :bad-id [false kind (str base "/watch?v=" (subs id 0 cut) (q "&"))]
+        :foreign [false kind (str scheme "evil.example/watch?v=" id)]))))
+
+(deftest only-single-videos-go-to-yt-glas
+  (let [seen (atom #{})
+        seed (some-> (System/getenv "YT_PLAY_SEED") parse-long)
+        r (apply tc/quick-check 400
+                 (prop/for-all [[video? kind url] gen-link]
+                   (swap! seen conj kind)
+                   (= (when video? url) (y/video-url url)))
+                 (when seed [:seed seed]))]
+    (is (:pass? r) (str "replay with YT_PLAY_SEED=" (:seed r) " shrunk " (pr-str (get-in r [:shrunk :smallest]))))
+    (is (or (not (:pass? r)) (= 10 (count @seen))) (str "every link kind occurs, seed " (:seed r) " " @seen))))
 
 (deftest browser
   (testing "unified default mode shares the single Default Chrome browser/GPU process"
