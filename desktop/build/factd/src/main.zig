@@ -46,6 +46,12 @@ const Server = struct {
     listen_fd: sys.socket_t,
     wake_fd: sys.fd_t,
     wake_count: u64 = 0,
+    // Per-minute drain window, written back as :factd/* facts so obs can audit wake latency and batch cost.
+    mt_lat_max_ns: i64 = 0,
+    mt_batch_max_ns: i64 = 0,
+    mt_batch_sum_ns: i64 = 0,
+    mt_batches: u64 = 0,
+    mt_last_emit_ns: i64 = 0,
     rings: std.ArrayListUnmanaged(OpenRing) = .empty,
     subscribers: [MAX_SUBSCRIBERS]sys.fd_t = @splat(-1),
     retention_days: i64 = 90,
@@ -241,6 +247,15 @@ const Server = struct {
                     r.torn_logged = torn;
                 }
                 if (n > 0 and batch.items.len > 0) {
+                    const t_start = sys.nanoTimestamp();
+                    defer {
+                        const t_end: i64 = @intCast(sys.nanoTimestamp());
+                        const dur = t_end - @as(i64, @intCast(t_start));
+                        self.mt_batches += 1;
+                        self.mt_batch_sum_ns += dur;
+                        self.mt_batch_max_ns = @max(self.mt_batch_max_ns, dur);
+                        self.mt_lat_max_ns = @max(self.mt_lat_max_ns, @as(i64, @intCast(t_start)) - batch.items[0].tx_ns);
+                    }
                     if (self.append(batch.items, false)) |seq| {
                         if (seq > max_tx_seq) {
                             max_tx_seq = seq;
@@ -256,10 +271,33 @@ const Server = struct {
             }
         }
 
+        self.emitDrainMetrics();
+
         if (max_tx_seq > 0) {
             self.notifySubscribers(max_tx_seq, if (max_tx_ns != 0) max_tx_ns else @intCast(sys.nanoTimestamp()));
         }
         return total_drained;
+    }
+
+    /// Once a minute, write the window's wake latency (oldest datom's tx_ns to drain start) and batch cost as facts.
+    fn emitDrainMetrics(self: *Server) void {
+        const now: i64 = @intCast(sys.nanoTimestamp());
+        if (self.mt_last_emit_ns == 0) self.mt_last_emit_ns = now;
+        if (self.mt_batches == 0 or now - self.mt_last_emit_ns < 60 * std.time.ns_per_s) return;
+        const e = fmt.entityId("factd", "drain");
+        const vals = [_]struct { name: []const u8, v: f64 }{
+            .{ .name = "wake-latency-us", .v = @as(f64, @floatFromInt(self.mt_lat_max_ns)) / 1000.0 },
+            .{ .name = "batch-us-max", .v = @as(f64, @floatFromInt(self.mt_batch_max_ns)) / 1000.0 },
+            .{ .name = "batch-us-mean", .v = @as(f64, @floatFromInt(self.mt_batch_sum_ns)) / 1000.0 / @as(f64, @floatFromInt(self.mt_batches)) },
+        };
+        var items: [vals.len]store_mod.InputDatom = undefined;
+        for (vals, 0..) |v, i| items[i] = .{ .tx_ns = now, .entity = e, .attr_ns = "factd", .attr_name = v.name, .val_kind = .f64_inline, .val_raw = @bitCast(v.v) };
+        self.mt_lat_max_ns = 0;
+        self.mt_batch_max_ns = 0;
+        self.mt_batch_sum_ns = 0;
+        self.mt_batches = 0;
+        self.mt_last_emit_ns = now;
+        _ = self.append(&items, false) catch {};
     }
 
     fn append(self: *Server, items: []const store_mod.InputDatom, durable: bool) store_mod.StoreError!u64 {
