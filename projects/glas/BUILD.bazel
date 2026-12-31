@@ -166,48 +166,74 @@ snabb_test(
 (def tmp (str (fs/create-temp-dir {:prefix "glas-gh-"})))
 
 ;; Promise: whatever strangers put in a notification title, the page shows that text as text
-;; (never as markup) and every link goes to the github.com page for that subject.
-;; Oracle: glas's own EDN DOM, not the renderer's HTML. Titles mix markup characters, entities and
-;; plain words because those are what a hostile title would use; no other menu applies.
+;; (never as markup), unread notifications come first, and every link goes to the github.com page
+;; for its subject (the repository page when the API url is absent or of an unknown shape).
+;; Oracle: glas's own EDN DOM, compared with a small model of the expected (href, title) list.
+;; Titles mix markup characters, entities and plain words because those are what a hostile title
+;; would use; there is no wider menu for a title.
 (def gen-word (gen/frequency [[3 (gen/elements ["fix" "bug" "Add" "parser" "v2"])]
                               [2 (gen/elements ["<b>" "</a>" "<script>x</script>" "&amp;" "&lt;" "&" "<" ">" "\\"q\\"" "<img src=x>"])]]))
 (def gen-title (gen/fmap #(str/join " " %) (gen/vector gen-word 1 6)))
-(def gen-kind (gen/elements [["pulls" "pull" "PullRequest"] ["issues" "issues" "Issue"] ["commits" "commit" "Commit"]]))
+;; kind -> [api path segment, page path segment]; nil api means the subject has no url at all,
+;; :odd is a url shape the reader does not know.
+(def gen-kind (gen/frequency [[6 (gen/elements [["pulls" "pull"] ["issues" "issues"] ["commits" "commit"]])]
+                              [2 (gen/return ["releases" nil])]
+                              [1 (gen/return [nil nil])]
+                              [1 (gen/return [:odd nil])]]))
 (def gen-note
-  (gen/let [title gen-title [api seg typ] gen-kind id (gen/choose 1 99999) unread gen/boolean
+  (gen/let [title gen-title [api seg] gen-kind id (gen/choose 1 99999) unread gen/boolean
             owner (gen/elements ["o" "acme"]) repo (gen/elements ["r" "widget"])]
-    {:title title :seg seg :unread unread :id id :full (str owner "/" repo)
-     :json {"unread" unread "reason" "mention" "updated_at" "2026-01-01T00:00:00Z"
-            "subject" {"title" title "type" typ
-                        "url" (str "https://api.github.com/repos/" owner "/" repo "/" api "/" id)}
-            "repository" {"full_name" (str owner "/" repo)}}}))
-(def gen-notes (gen/let [n (gen/frequency [[1 (gen/return 1)] [3 (gen/choose 2 6)]])
-                         ns (gen/vector gen-note n)]
-                 ;; unique ids so the oracle can match links to notes
-                 (vec (vals (into {} (map (juxt :id identity)) ns)))))
+    (let [full (str owner "/" repo)
+          page (str "https://github.com/" full)]
+      {:title title :unread unread
+       :href (cond seg (str page "/" seg "/" id) (= api "releases") (str page "/releases") :else page)
+       :kind (or api :none)
+       :json {"unread" unread "reason" "mention" "updated_at" "2026-01-01T00:00:00Z"
+              "subject" (cond-> {"title" title "type" "Issue"}
+                           (string? api) (assoc "url" (str "https://api.github.com/repos/" full "/" api "/" id))
+                           (= api :odd) (assoc "url" "https://example.org/x"))
+              "repository" {"full_name" full}}})))
+(def gen-notes (gen/frequency [[1 (gen/return [])]
+                               [1 (gen/vector gen-note 1)]
+                               [4 (gen/vector gen-note 2 8)]]))
 
 (defn norm [s] (str/join " " (str/split (str/trim (str s)) #"\\s+")))
 
+;; Reach claims: each risky shape must show up in at least one case or the run fails.
+(def reached (atom #{}))
+(defn note-reach! [notes]
+  (let [ks (set (map :kind notes))]
+    (swap! reached into
+           (concat (when (empty? notes) [:empty])
+                   (when (and (some :unread notes) (some (complement :unread) notes)) [:mixed-unread])
+                   (when (ks "releases") [:releases])
+                   (when (ks :none) [:no-url])
+                   (when (ks :odd) [:odd-url])))))
+
 (defn check-notes [notes]
+  (note-reach! notes)
   (let [html (str tmp "/n.html") edn-out (str tmp "/n.edn")]
     (spit html (render-html (mapv :json notes)))
     (let [r (p/sh {:out :string :err :string :continue true}
                   reader html "--fonts-dir" fonts "--edn-out" edn-out "--self-test")]
       (and (zero? (:exit r))
            (let [nodes (:nodes (edn/read-string (slurp edn-out)))
-                 links (filter #(and (= :a (:tag %)) (:href %)) nodes)
-                 want (into {} (map (fn [n] [(str "https://github.com/" (:full n) "/" (:seg n) "/" (:id n))
-                                              (norm (:title n))])) notes)
-                 got (into {} (map (juxt :href #(norm (:text %)))) links)]
+                 got (->> nodes (filter #(and (= :a (:tag %)) (:href %))) (mapv (juxt :href #(norm (:text %)))))
+                 want (mapv (juxt :href #(norm (:title %)))
+                            (concat (filter :unread notes) (remove :unread notes)))]
              (and (not-any? #(= :script (:tag %)) nodes)
-                  (= (count links) (count notes))
                   (= want got)))))))
 
-(let [r (tc/quick-check 25 (prop/for-all [ns gen-notes] (check-notes ns)) :seed 1124)]
+(let [seed (some-> (System/getenv "GLAS_GH_SEED") parse-long)
+      r (tc/quick-check 60 (prop/for-all [ns gen-notes] (check-notes ns)) :seed (or seed 1124))
+      missing (remove @reached [:empty :mixed-unread :releases :no-url :odd-url])]
   (fs/delete-tree tmp)
-  (prn (select-keys r [:pass? :num-tests :seed]))
+  (prn (select-keys r [:pass? :num-tests :seed]) :reached @reached)
   (when-not (:pass? r)
     (prn (get-in r [:shrunk :smallest]))
+    (System/exit 1))
+  (when (seq missing)
+    (println "never reached:" missing)
     (System/exit 1)))""",
 )
 

@@ -24,11 +24,10 @@
         m (when api (re-matches #"https://api\.github\.com/repos/([^/]+/[^/]+)/(pulls|issues|commits|releases)/([^/?#]+)" api))
         fallback (str "https://github.com/" (get repository "full_name"))]
     (if m
-      (let [[_ repo kind id] m
-            seg ({"pulls" "pull" "issues" "issues" "commits" "commit" "releases" "releases"} kind)]
+      (let [[_ repo kind id] m]
         (if (= kind "releases")
           (str "https://github.com/" repo "/releases")
-          (str "https://github.com/" repo "/" seg "/" id)))
+          (str "https://github.com/" repo "/" ({"pulls" "pull" "issues" "issues" "commits" "commit"} kind) "/" id)))
       fallback)))
 
 (defn render-html
@@ -47,12 +46,21 @@
                        "<p>" (esc (get s "type")) " - " (esc (get n "reason")) " - " (esc (get n "updated_at")) "</p>")))
          "</body></html>")))
 
+(defn fetch-live
+  "`gh api notifications` output, or exit 1 with gh's own stderr: a failed call must not become a blank page."
+  []
+  (let [r ((requiring-resolve 'babashka.process/sh) {:out :string :err :string} "gh" "api" "notifications")]
+    (when-not (zero? (:exit r))
+      (binding [*out* *err*] (println "gh api notifications failed:" (:err r)))
+      (System/exit 1))
+    (:out r)))
+
 (defn -main [& args]
-  (let [[src out] args
-        text (if (= src "--live")
-               (:out ((requiring-resolve 'babashka.process/sh) {:out :string} "gh" "api" "notifications"))
-               (slurp src))]
-    (spit out (render-html (json/read-str text)))))
+  (let [[src out] args]
+    (when-not (and src out)
+      (binding [*out* *err*] (println "usage: gh_reader.clj (notifications.json | --live) out.html"))
+      (System/exit 2))
+    (spit out (render-html (json/read-str (if (= src "--live") (fetch-live) (slurp src)))))))
 
 (when (= *file* (System/getProperty "babashka.file"))
   (apply -main *command-line-args*))
