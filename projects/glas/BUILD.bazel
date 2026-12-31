@@ -171,17 +171,16 @@ snabb_test(
 ;; Oracle: glas's own EDN DOM, compared with a small model of the expected (href, title) list.
 ;; Titles mix markup characters, entities and plain words because those are what a hostile title
 ;; would use; there is no wider menu for a title.
-(def gen-word (gen/frequency [[3 (gen/elements ["fix" "bug" "Add" "parser" "v2"])]
-                              [2 (gen/elements ["<b>" "</a>" "<script>x</script>" "&amp;" "&lt;" "&" "<" ">" "\\"q\\"" "<img src=x>"])]]))
-(def gen-title (gen/fmap #(str/join " " %) (gen/vector gen-word 1 6)))
+;; Per case the generator draws a policy: how hostile titles are (weight 0 gives plain titles
+;; only), which subject kinds are active, and a list length that spans empty to 40.
+(defn gen-word [hostile] (gen/frequency [[3 (gen/elements ["fix" "bug" "Add" "parser" "v2"])]
+                              [hostile (gen/elements ["<b>" "</a>" "<script>x</script>" "&amp;" "&lt;" "&" "<" ">" "\\"q\\"" "<img src=x>"])]]))
+(defn gen-title [hostile] (gen/fmap #(str/join " " %) (gen/vector (gen-word hostile) 1 6)))
 ;; kind -> [api path segment, page path segment]; nil api means the subject has no url at all,
 ;; :odd is a url shape the reader does not know.
-(def gen-kind (gen/frequency [[6 (gen/elements [["pulls" "pull"] ["issues" "issues"] ["commits" "commit"]])]
-                              [2 (gen/return ["releases" nil])]
-                              [1 (gen/return [nil nil])]
-                              [1 (gen/return [:odd nil])]]))
-(def gen-note
-  (gen/let [title gen-title [api seg] gen-kind id (gen/choose 1 99999) unread gen/boolean
+(def kind-menu [["pulls" "pull"] ["issues" "issues"] ["commits" "commit"] ["releases" nil] [nil nil] [:odd nil]])
+(defn gen-note [hostile kinds]
+  (gen/let [title (gen-title hostile) [api seg] (gen/elements kinds) id (gen/choose 1 99999) unread gen/boolean
             owner (gen/elements ["o" "acme"]) repo (gen/elements ["r" "widget"])]
     (let [full (str owner "/" repo)
           page (str "https://github.com/" full)]
@@ -193,9 +192,11 @@ snabb_test(
                            (string? api) (assoc "url" (str "https://api.github.com/repos/" full "/" api "/" id))
                            (= api :odd) (assoc "url" "https://example.org/x"))
               "repository" {"full_name" full}}})))
-(def gen-notes (gen/frequency [[1 (gen/return [])]
-                               [1 (gen/vector gen-note 1)]
-                               [4 (gen/vector gen-note 2 8)]]))
+(def gen-notes
+  (gen/let [hostile (gen/choose 0 6)
+            kinds (gen/not-empty (gen/set (gen/elements kind-menu)))
+            n (gen/frequency [[1 (gen/return 0)] [1 (gen/return 1)] [3 (gen/choose 2 8)] [1 (gen/choose 9 40)]])]
+    (gen/vector (gen-note hostile (vec kinds)) n)))
 
 (defn norm [s] (str/join " " (str/split (str/trim (str s)) #"\\s+")))
 
@@ -208,7 +209,11 @@ snabb_test(
                    (when (and (some :unread notes) (some (complement :unread) notes)) [:mixed-unread])
                    (when (ks "releases") [:releases])
                    (when (ks :none) [:no-url])
-                   (when (ks :odd) [:odd-url])))))
+                   (when (ks :odd) [:odd-url])
+                   (when (some #(str/includes? (:title %) "<") notes) [:markup-title])
+                   (when (some #(str/includes? (:title %) "&") notes) [:entity-title])
+                   (when (some #(str/includes? (:title %) "\\"") notes) [:quote-title])
+                   (when (> (count notes) 8) [:long])))))
 
 (defn check-notes [notes]
   (note-reach! notes)
@@ -225,8 +230,8 @@ snabb_test(
                   (= want got)))))))
 
 (let [seed (some-> (System/getenv "GLAS_GH_SEED") parse-long)
-      r (tc/quick-check 60 (prop/for-all [ns gen-notes] (check-notes ns)) :seed (or seed 1124))
-      missing (remove @reached [:empty :mixed-unread :releases :no-url :odd-url])]
+      r (tc/quick-check (or (some-> (System/getenv "GLAS_GH_TRIALS") parse-long) 60) (prop/for-all [ns gen-notes] (check-notes ns)) :seed (or seed 1124))
+      missing (remove @reached [:empty :mixed-unread :releases :no-url :odd-url :markup-title :entity-title :quote-title :long])]
   (fs/delete-tree tmp)
   (prn (select-keys r [:pass? :num-tests :seed]) :reached @reached)
   (when-not (:pass? r)
