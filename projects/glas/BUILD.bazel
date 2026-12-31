@@ -147,6 +147,70 @@ snabb_test(
       (fs/delete-tree tmp))))""",
 )
 
+snabb_test(
+    name = "gh_reader_test",
+    data = [
+        "src/clj/glas/gh_reader.clj",
+        ":docs_reader_release_safe",
+    ] + GLAS_FONT_ASSETS,
+    env = {
+        "DOCS_READER_BIN": "$RUNFILES_ROOT/$(rootpath :docs_reader_release_safe)",
+        "GH_READER_CLJ": "$RUNFILES_ROOT/$(rootpath src/clj/glas/gh_reader.clj)",
+        "FONTS_DIR": "$RUNFILES_ROOT/projects/glas/assets/fonts",
+    },
+    expr = """(require '[babashka.fs :as fs] '[babashka.process :as p] '[clojure.edn :as edn] '[clojure.string :as str]
+         '[clojure.test.check :as tc] '[clojure.test.check.generators :as gen] '[clojure.test.check.properties :as prop])
+(load-file (System/getenv "GH_READER_CLJ"))
+(def reader (System/getenv "DOCS_READER_BIN"))
+(def fonts (System/getenv "FONTS_DIR"))
+(def tmp (str (fs/create-temp-dir {:prefix "glas-gh-"})))
+
+;; Promise: whatever strangers put in a notification title, the page shows that text as text
+;; (never as markup) and every link goes to the github.com page for that subject.
+;; Oracle: glas's own EDN DOM, not the renderer's HTML. Titles mix markup characters, entities and
+;; plain words because those are what a hostile title would use; no other menu applies.
+(def gen-word (gen/frequency [[3 (gen/elements ["fix" "bug" "Add" "parser" "v2"])]
+                              [2 (gen/elements ["<b>" "</a>" "<script>x</script>" "&amp;" "&lt;" "&" "<" ">" "\\"q\\"" "<img src=x>"])]]))
+(def gen-title (gen/fmap #(str/join " " %) (gen/vector gen-word 1 6)))
+(def gen-kind (gen/elements [["pulls" "pull" "PullRequest"] ["issues" "issues" "Issue"] ["commits" "commit" "Commit"]]))
+(def gen-note
+  (gen/let [title gen-title [api seg typ] gen-kind id (gen/choose 1 99999) unread gen/boolean
+            owner (gen/elements ["o" "acme"]) repo (gen/elements ["r" "widget"])]
+    {:title title :seg seg :unread unread :id id :full (str owner "/" repo)
+     :json {"unread" unread "reason" "mention" "updated_at" "2026-01-01T00:00:00Z"
+            "subject" {"title" title "type" typ
+                        "url" (str "https://api.github.com/repos/" owner "/" repo "/" api "/" id)}
+            "repository" {"full_name" (str owner "/" repo)}}}))
+(def gen-notes (gen/let [n (gen/frequency [[1 (gen/return 1)] [3 (gen/choose 2 6)]])
+                         ns (gen/vector gen-note n)]
+                 ;; unique ids so the oracle can match links to notes
+                 (vec (vals (into {} (map (juxt :id identity)) ns)))))
+
+(defn norm [s] (str/join " " (str/split (str/trim (str s)) #"\\s+")))
+
+(defn check-notes [notes]
+  (let [html (str tmp "/n.html") edn-out (str tmp "/n.edn")]
+    (spit html (render-html (mapv :json notes)))
+    (let [r (p/sh {:out :string :err :string :continue true}
+                  reader html "--fonts-dir" fonts "--edn-out" edn-out "--self-test")]
+      (and (zero? (:exit r))
+           (let [nodes (:nodes (edn/read-string (slurp edn-out)))
+                 links (filter #(and (= :a (:tag %)) (:href %)) nodes)
+                 want (into {} (map (fn [n] [(str "https://github.com/" (:full n) "/" (:seg n) "/" (:id n))
+                                              (norm (:title n))])) notes)
+                 got (into {} (map (juxt :href #(norm (:text %)))) links)]
+             (and (not-any? #(= :script (:tag %)) nodes)
+                  (= (count links) (count notes))
+                  (= want got)))))))
+
+(let [r (tc/quick-check 25 (prop/for-all [ns gen-notes] (check-notes ns)) :seed 1124)]
+  (fs/delete-tree tmp)
+  (prn (select-keys r [:pass? :num-tests :seed]))
+  (when-not (:pass? r)
+    (prn (get-in r [:shrunk :smallest]))
+    (System/exit 1)))""",
+)
+
 zig_fmt_test(
     paths = ["src"],
     srcs = GLAS_LIB_ZIG + [
