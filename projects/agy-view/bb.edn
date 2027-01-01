@@ -1,0 +1,6 @@
+{:paths ["src" "resources" "test"]
+ :tasks
+ {serve {:doc "Run agy-view server (set AGY_VIEW_ALLOW_LOCALHOST=1 for local dev)"
+         :task (shell "snabb -m agy-view.server")}
+  test  {:doc "Run agy-view real-boundary & protocol tests"
+         :task (apply shell "snabb -m agy-view.test-runner" *command-line-args*)}}}

@@ -22,6 +22,9 @@
     ("biogate" "https://asahi-guix.tailbf68ad.ts.net:8446/"
      "Touch ID & iPhone Face ID WebAuthn capability approval UI for this M1 Air."
      "root-owned biogate daemon on 127.0.0.1:8767, root one-shot biogate-serve")
+    ("agy" "https://asahi-guix.tailbf68ad.ts.net:8447/"
+     "ACP-based phone view for the local agy harness: browse sessions, stream turns, approve permissions."
+     "Home service agy-view on 127.0.0.1:8768, root one-shot agy-view-serve")
     ("Reader" "https://guix-builder.tailbf68ad.ts.net/"
      "The feed reader, with its blog suggester behind Find."
      "guix-builder: reader (wrangler dev) on 127.0.0.1:8787, reader-suggester, reader-serve")

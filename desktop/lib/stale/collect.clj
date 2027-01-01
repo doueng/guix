@@ -396,7 +396,7 @@
   ["modules/engstrand/system/**" "modules/engstrand/asahi/**" "modules/engstrand/build/**"
    "modules/engstrand/packages/**" "modules/engstrand/services/**"
    "modules/engstrand/config.scm" "modules/engstrand/topology.scm"
-   "modules/engstrand/features/{agent-control,audio,bazel,desktop,disk,input,j313-sched,packages,perf,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,touchid,varv,video}.scm"
+   "modules/engstrand/features/{agent-control,agy-view,audio,bazel,desktop,disk,input,j313-sched,packages,perf,remote-access,socratic,system-design-prep,tailnet-index,tailscale,terminal-mux,touchid,varv,video}.scm"
    "modules/engstrand/features/tailnet-index.html"
    "desktop/configs/keybindings/remap.edn" "desktop/configs/design/tokens.edn"
    "desktop/configs/segel/wallpaper.jpg"
@@ -417,6 +417,7 @@
    "projects/{ane-d,eko,jjui,kaj,skal,snabb,tern,virke}/{build.zig,build.zig.zon,guix.scm}"
    "projects/snabb/runtime/**"
    "projects/socratic/{src,resources,subjects}/**"
+   "projects/agy-view/{src,resources}/**"
    "desktop/home.scm" "channels.scm" "checkouts.lock" "pins.lock"])
 
 (defn facts [ctx]
