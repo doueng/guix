@@ -700,7 +700,10 @@
           (encode-text k mods)))))
 
 (defn- send-line! []
-  (let [txt (:input @tstate)]
+  (let [;; Read the live DOM value: a mobile IME/autocorrect may still hold
+        ;; uncommitted text that never reached :input state, which cut off
+        ;; the start of the message.
+        txt (if-let [el @cmd-input-ref] (.-value el) (:input @tstate))]
     (swap! tstate assoc :input "")
     (learn-command! txt)
     (send-input! (str txt "\r"))))
